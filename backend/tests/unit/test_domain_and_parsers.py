@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Unit tests for domain value objects, question segmenter, answer-key parser and SQLite."""
+
+from pathlib import Path
+
+import pytest
+
+from src.application.strategies.question_segmenter import GenericExamParserStrategy
+from src.domain import (
+    AlternativeMap,
+    AnswerKeyEntry,
+    BoardMetadata,
+    ExtractedQuestion,
+    LatexText,
+    LlmProfile,
+    ParsedPage,
+)
+from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
+from src.infrastructure.persistence.sqlite_repositories import (
+    SqliteProviderRepository,
+    SqliteQuestionRepository,
+)
+
+
+def test_latex_text_preserves_brl_currency_and_validates_delimiters() -> None:
+    text = LatexText("Salário de R$ 1.500,00 com juros $i = 2\\%$ resulta em R$1.530,00.")
+    assert text.has_formula is True
+    assert LatexText("Valor líquido de R$ 250,00.").has_formula is False
+    with pytest.raises(ValueError, match="Unbalanced"):
+        LatexText("Fórmula quebrada $x^2")
+
+
+def test_alternative_map_validates_keys_and_non_empty() -> None:
+    alts = AlternativeMap.from_mapping({"b": "2", "a": "1"})
+    assert alts.keys() == ("A", "B")
+    with pytest.raises(ValueError):
+        AlternativeMap.from_mapping({"A": "só uma"})
+    with pytest.raises(ValueError):
+        AlternativeMap.from_mapping({"A": "ok", "Z": "inválida"})
+
+
+def test_llm_profile_rejects_invalid_url() -> None:
+    with pytest.raises(ValueError, match="base_url"):
+        LlmProfile(
+            id="p1",
+            name="Bad",
+            kind="custom",
+            base_url="ftp://bad",
+            api_key="",
+            model_id="m",
+        )
+
+
+def test_answer_key_parser_handles_valid_annulled_and_altered() -> None:
+    raw = """
+    01, A
+    02 - ANULADA
+    03: B (ALTERADA)
+    04 C
+    05 *
+    """
+    parsed = PdfAnswerKeyParser().parse(raw)
+    assert parsed[1] == AnswerKeyEntry(question_number=1, answer="A", status="valida")
+    assert parsed[2] == AnswerKeyEntry(question_number=2, answer=None, status="anulada")
+    assert parsed[3] == AnswerKeyEntry(question_number=3, answer="B", status="alterada")
+    assert parsed[4] == AnswerKeyEntry(question_number=4, answer="A", status="valida")
+    assert parsed[5] == AnswerKeyEntry(question_number=5, answer=None, status="anulada")
+
+
+def test_segmenter_links_shared_associated_text_and_answer_key() -> None:
+    md = """
+    Texto para as questões 01 a 02
+    A Administração Pública direta obedece ao princípio da legalidade.
+
+    QUESTÃO 01
+    Sobre o texto e o valor R$ 100,00, assinale a correta:
+    A) Opção alfa
+    B) Opção beta
+
+    QUESTÃO 02
+    A legalidade aplica-se apenas ao Executivo.
+    """
+    pages = [ParsedPage(page_number=1, markdown_text=md)]
+    key = {
+        1: AnswerKeyEntry(question_number=1, answer="A", status="valida"),
+        2: AnswerKeyEntry(question_number=2, answer=None, status="anulada"),
+    }
+    questions = GenericExamParserStrategy().segment(
+        pages=pages,
+        exam_uid="exam-1",
+        metadata=BoardMetadata(board="FGV", year=2025),
+        answer_key=key,
+    )
+    assert len(questions) == 2
+    assert questions[0].associated_text is not None
+    assert "princípio da legalidade" in questions[0].associated_text
+    assert questions[1].associated_text == questions[0].associated_text
+    assert questions[0].status == "valida"
+    assert questions[0].answer == "A"
+    assert questions[1].alternatives.to_dict() == {"A": "Certo", "B": "Errado"}
+    assert questions[1].status == "anulada"
+    assert questions[1].answer is None
+
+
+def test_sqlite_repositories_roundtrip(tmp_path: Path) -> None:
+    db_path = tmp_path / "test.db"
+    q_repo = SqliteQuestionRepository(db_path)
+    q = ExtractedQuestion(
+        uid="ex-q1",
+        exam_uid="ex",
+        original_number=1,
+        metadata=BoardMetadata(board="FCC", year=2024, organ="TCE-GO"),
+        associated_text=None,
+        statement=LatexText("Calcule $1+1$."),
+        alternatives=AlternativeMap.from_mapping({"A": "1", "B": "2"}),
+    )
+    q_repo.save_many([q])
+    loaded = q_repo.find_by_uid("ex-q1")
+    assert loaded is not None
+    assert loaded.status == "pendente_gabarito"
+
+    updated = q_repo.update_answer_key("ex-q1", AnswerKeyEntry(1, "B", "valida"))
+    assert updated is not None
+    assert updated.answer == "B"
+    assert updated.status == "valida"
+
+    p_repo = SqliteProviderRepository(db_path)
+    assert len(p_repo.list_all()) == 3
+    assert p_repo.get_active() is not None

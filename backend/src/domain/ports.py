@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Domain Ports (ABC interfaces)."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+
+from src.domain.entities import AnswerKeyEntry, ExtractedQuestion, LlmProfile
+from src.domain.value_objects import AssetReference
+
+
+@dataclass(frozen=True)
+class ParsedPage:
+    """Normalized page representation returned by PDF parser adapters."""
+
+    page_number: int
+    markdown_text: str
+    assets: tuple[AssetReference, ...] = ()
+
+
+class IQuestionRepository(ABC):
+    @abstractmethod
+    def save_many(self, questions: list[ExtractedQuestion]) -> None: ...
+
+    @abstractmethod
+    def list_all(
+        self,
+        *,
+        board: str | None = None,
+        status: str | None = None,
+        exam_uid: str | None = None,
+    ) -> list[ExtractedQuestion]: ...
+
+    @abstractmethod
+    def find_by_uid(self, uid: str) -> ExtractedQuestion | None: ...
+
+    @abstractmethod
+    def update_answer_key(self, uid: str, entry: AnswerKeyEntry) -> ExtractedQuestion | None: ...
+
+
+class ILlmProfileRepository(ABC):
+    @abstractmethod
+    def list_all(self) -> list[LlmProfile]: ...
+
+    @abstractmethod
+    def save(self, profile: LlmProfile) -> None: ...
+
+    @abstractmethod
+    def delete(self, profile_id: str) -> None: ...
+
+    @abstractmethod
+    def get_active(self) -> LlmProfile | None: ...
+
+    @abstractmethod
+    def set_active(self, profile_id: str) -> None: ...
+
+
+class IDocumentParserPort(ABC):
+    @abstractmethod
+    def parse_pdf(self, pdf_bytes: bytes, exam_uid: str, assets_dir: Path) -> list[ParsedPage]: ...
+
+
+class IWebParserPort(ABC):
+    @abstractmethod
+    def extract_text_from_url(self, url: str) -> str: ...
+
+
+class IAnswerKeyParserPort(ABC):
+    @abstractmethod
+    def parse(self, content: str) -> dict[int, AnswerKeyEntry]: ...
+
+
+class IVisionEnricherPort(ABC):
+    @abstractmethod
+    def describe_image(self, image_path: Path, profile: LlmProfile) -> str: ...

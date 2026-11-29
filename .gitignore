@@ -65,3 +65,13 @@ ENV/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Python & Backend
+.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+backend/storage/*.db
+backend/storage/assets/*.png

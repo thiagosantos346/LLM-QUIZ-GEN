@@ -1,0 +1,282 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""SQLite implementations of domain repositories."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from src.domain import (
+    AlternativeMap,
+    AnswerKeyEntry,
+    AssetReference,
+    BoardMetadata,
+    ExtractedQuestion,
+    ILlmProfileRepository,
+    IQuestionRepository,
+    LatexText,
+    LlmProfile,
+    LlmRole,
+    ProviderKind,
+    QuestionStatus,
+)
+
+_SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+
+def init_sqlite_db(db_path: Path) -> None:
+    """Applies idempotent SQLite schema migrations."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    sql = _SCHEMA_PATH.read_text(encoding="utf-8")
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(sql)
+
+
+class SqliteQuestionRepository(IQuestionRepository):
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        init_sqlite_db(db_path)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def save_many(self, questions: list[ExtractedQuestion]) -> None:
+        if not questions:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO extracted_questions (
+                  uid, exam_uid, original_number, board, year, organ, role,
+                  associated_text, statement, alternatives_json, answer, status,
+                  assets_json, visual_description
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(uid) DO UPDATE SET
+                  board = excluded.board,
+                  year = excluded.year,
+                  organ = excluded.organ,
+                  role = excluded.role,
+                  associated_text = excluded.associated_text,
+                  statement = excluded.statement,
+                  alternatives_json = excluded.alternatives_json,
+                  answer = excluded.answer,
+                  status = excluded.status,
+                  assets_json = excluded.assets_json,
+                  visual_description = excluded.visual_description
+                """,
+                [
+                    (
+                        q.uid,
+                        q.exam_uid,
+                        q.original_number,
+                        q.metadata.board,
+                        q.metadata.year,
+                        q.metadata.organ,
+                        q.metadata.role,
+                        q.associated_text,
+                        q.statement.raw,
+                        json.dumps(q.alternatives.to_dict(), ensure_ascii=False),
+                        q.answer,
+                        q.status,
+                        json.dumps(
+                            [
+                                {"filename": a.filename, "url": a.url, "alt_text": a.alt_text}
+                                for a in q.assets
+                            ],
+                            ensure_ascii=False,
+                        ),
+                        q.visual_description,
+                    )
+                    for q in questions
+                ],
+            )
+
+    def list_all(
+        self,
+        *,
+        board: str | None = None,
+        status: str | None = None,
+        exam_uid: str | None = None,
+    ) -> list[ExtractedQuestion]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if board:
+            clauses.append("LOWER(board) = LOWER(?)")
+            params.append(board)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if exam_uid:
+            clauses.append("exam_uid = ?")
+            params.append(exam_uid)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM extracted_questions {where} "
+                "ORDER BY created_at DESC, original_number ASC",
+                params,
+            ).fetchall()
+        return [self._row_to_entity(r) for r in rows]
+
+    def find_by_uid(self, uid: str) -> ExtractedQuestion | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM extracted_questions WHERE uid = ?", (uid,)
+            ).fetchone()
+        return self._row_to_entity(row) if row else None
+
+    def update_answer_key(self, uid: str, entry: AnswerKeyEntry) -> ExtractedQuestion | None:
+        existing = self.find_by_uid(uid)
+        if existing is None:
+            return None
+        updated = existing.with_answer_key(entry)
+        self.save_many([updated])
+        return updated
+
+    def _row_to_entity(self, row: sqlite3.Row) -> ExtractedQuestion:
+        raw_alts = json.loads(str(row["alternatives_json"]))
+        raw_assets = json.loads(str(row["assets_json"]))
+        assets = tuple(
+            AssetReference(
+                filename=str(a["filename"]),
+                url=str(a["url"]),
+                alt_text=a.get("alt_text"),
+            )
+            for a in raw_assets
+        )
+        status_val: QuestionStatus = row["status"]
+        return ExtractedQuestion(
+            uid=str(row["uid"]),
+            exam_uid=str(row["exam_uid"]),
+            original_number=int(row["original_number"]),
+            metadata=BoardMetadata(
+                board=str(row["board"]),
+                year=int(row["year"]) if row["year"] is not None else None,
+                organ=str(row["organ"]) if row["organ"] is not None else None,
+                role=str(row["role"]) if row["role"] is not None else None,
+            ),
+            associated_text=str(row["associated_text"]) if row["associated_text"] else None,
+            statement=LatexText(str(row["statement"])),
+            alternatives=AlternativeMap.from_mapping(raw_alts),
+            answer=str(row["answer"]) if row["answer"] is not None else None,
+            status=status_val,
+            assets=assets,
+            visual_description=(
+                str(row["visual_description"]) if row["visual_description"] else None
+            ),
+        )
+
+
+_DEFAULT_PROFILES = (
+    LlmProfile(
+        id="prof-openrouter",
+        name="OpenRouter (free)",
+        kind="openrouter",
+        base_url="https://openrouter.ai/api/v1",
+        api_key="",
+        model_id="meta-llama/llama-3.2-11b-vision-instruct:free",
+        role="vision_enricher",
+        is_active=True,
+    ),
+    LlmProfile(
+        id="prof-groq",
+        name="Groq",
+        kind="groq",
+        base_url="https://api.groq.com/openai/v1",
+        api_key="",
+        model_id="llama-3.2-11b-vision-preview",
+        role="vision_enricher",
+        is_active=False,
+    ),
+    LlmProfile(
+        id="prof-ollama",
+        name="Ollama local",
+        kind="ollama",
+        base_url="http://localhost:11434/v1",
+        api_key="",
+        model_id="qwen2.5vl:7b",
+        role="vision_enricher",
+        is_active=False,
+    ),
+)
+
+
+class SqliteProviderRepository(ILlmProfileRepository):
+    def __init__(self, db_path: Path, seed_defaults: bool = True) -> None:
+        self._db_path = db_path
+        init_sqlite_db(db_path)
+        if seed_defaults and not self.list_all():
+            for profile in _DEFAULT_PROFILES:
+                self.save(profile)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def list_all(self) -> list[LlmProfile]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM llm_profiles ORDER BY name ASC").fetchall()
+        return [self._row_to_entity(r) for r in rows]
+
+    def save(self, profile: LlmProfile) -> None:
+        with self._connect() as conn:
+            if profile.is_active:
+                conn.execute("UPDATE llm_profiles SET is_active = 0")
+            conn.execute(
+                """
+                INSERT INTO llm_profiles (
+                  id, name, kind, base_url, api_key, model_id, role, is_active
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                  name = excluded.name,
+                  kind = excluded.kind,
+                  base_url = excluded.base_url,
+                  api_key = excluded.api_key,
+                  model_id = excluded.model_id,
+                  role = excluded.role,
+                  is_active = excluded.is_active
+                """,
+                (
+                    profile.id,
+                    profile.name,
+                    profile.kind,
+                    profile.base_url.rstrip("/"),
+                    profile.api_key,
+                    profile.model_id,
+                    profile.role,
+                    1 if profile.is_active else 0,
+                ),
+            )
+
+    def delete(self, profile_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM llm_profiles WHERE id = ?", (profile_id,))
+
+    def get_active(self) -> LlmProfile | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM llm_profiles WHERE is_active = 1 LIMIT 1").fetchone()
+        return self._row_to_entity(row) if row else None
+
+    def set_active(self, profile_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE llm_profiles SET is_active = 0")
+            conn.execute("UPDATE llm_profiles SET is_active = 1 WHERE id = ?", (profile_id,))
+
+    def _row_to_entity(self, row: sqlite3.Row) -> LlmProfile:
+        kind: ProviderKind = row["kind"]
+        role: LlmRole = row["role"]
+        return LlmProfile(
+            id=str(row["id"]),
+            name=str(row["name"]),
+            kind=kind,
+            base_url=str(row["base_url"]),
+            api_key=str(row["api_key"]),
+            model_id=str(row["model_id"]),
+            role=role,
+            is_active=bool(row["is_active"]),
+        )
