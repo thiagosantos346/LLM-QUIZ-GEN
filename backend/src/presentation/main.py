@@ -14,6 +14,7 @@ from src.presentation.api.v1.routes_generation import router as generation_route
 from src.presentation.api.v1.routes_providers import router as providers_router
 from src.presentation.api.v1.routes_questions import router as questions_router
 from src.presentation.api.v1.routes_rag import router as rag_router
+from src.presentation.api.v1.routes_workspace import router as workspace_router
 from src.presentation.dependencies import ServiceContainer, build_container, set_container
 
 
@@ -49,6 +50,7 @@ def create_app(container: ServiceContainer | None = None) -> FastAPI:
     app.include_router(providers_router)
     app.include_router(rag_router)
     app.include_router(generation_router)
+    app.include_router(workspace_router)
     return app
 
 

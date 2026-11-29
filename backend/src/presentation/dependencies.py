@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
 from src.application.use_cases.extraction_use_cases import (
     ExtractExamFromPdfUseCase,
     ExtractExamFromUrlUseCase,
@@ -30,6 +31,10 @@ from src.infrastructure.llm.openai_vision import OpenAiCompatibleVisionEnricher
 from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
 from src.infrastructure.parsers.pdf_parser import DoclingPdfParserAdapter
 from src.infrastructure.parsers.web_parser import BeautifulSoupWebParser
+from src.infrastructure.persistence.sqlite_app_state_repository import (
+    SqliteExamAttemptRepository,
+    SqlitePublicNoticeRepository,
+)
 from src.infrastructure.persistence.sqlite_knowledge_repository import SqliteKnowledgeRepository
 from src.infrastructure.persistence.sqlite_repositories import (
     SqliteProviderRepository,
@@ -57,6 +62,9 @@ class ServiceContainer:
     generate_questions: GenerateAuditedQuestionsUseCase
     regenerate_distractors: RegenerateDistractorsUseCase
     promote_draft: PromoteDraftToQuestionBankUseCase
+    batch_ingest: BatchExamIngestionUseCase
+    notices_repo: SqlitePublicNoticeRepository
+    attempts_repo: SqliteExamAttemptRepository
 
 
 def _resolve_embedder() -> IEmbeddingGatewayPort:
@@ -94,6 +102,8 @@ def build_container(
     q_repo = SqliteQuestionRepository(resolved_db)
     p_repo = SqliteProviderRepository(resolved_db)
     k_repo = SqliteKnowledgeRepository(resolved_db)
+    notices_repo = SqlitePublicNoticeRepository(resolved_db)
+    attempts_repo = SqliteExamAttemptRepository(resolved_db)
     ak_parser = PdfAnswerKeyParser()
 
     embedder = _resolve_embedder()
@@ -110,17 +120,20 @@ def build_container(
     if q_repo.list_all():
         rag_index.execute()
 
+    extract_pdf_uc = ExtractExamFromPdfUseCase(
+        pdf_parser=DoclingPdfParserAdapter(),
+        answer_key_parser=ak_parser,
+        questions=q_repo,
+        providers=p_repo,
+        vision_enricher=OpenAiCompatibleVisionEnricher(),
+        assets_dir=resolved_assets,
+        on_saved=rag_index.execute,
+    )
+    ingest_knowledge_uc = IngestKnowledgeSourceUseCase(k_repo, embedder, knowledge_vectors)
+
     return ServiceContainer(
         assets_dir=resolved_assets,
-        extract_pdf=ExtractExamFromPdfUseCase(
-            pdf_parser=DoclingPdfParserAdapter(),
-            answer_key_parser=ak_parser,
-            questions=q_repo,
-            providers=p_repo,
-            vision_enricher=OpenAiCompatibleVisionEnricher(),
-            assets_dir=resolved_assets,
-            on_saved=rag_index.execute,
-        ),
+        extract_pdf=extract_pdf_uc,
         extract_url=ExtractExamFromUrlUseCase(
             web_parser=BeautifulSoupWebParser(),
             answer_key_parser=ak_parser,
@@ -132,7 +145,7 @@ def build_container(
         rag_index=rag_index,
         rag_match=rag_match,
         rag_recommend=rag_recommend,
-        ingest_knowledge=IngestKnowledgeSourceUseCase(k_repo, embedder, knowledge_vectors),
+        ingest_knowledge=ingest_knowledge_uc,
         generate_questions=GenerateAuditedQuestionsUseCase(
             k_repo, q_repo, p_repo, embedder, knowledge_vectors, structured_llm
         ),
@@ -140,6 +153,15 @@ def build_container(
         promote_draft=PromoteDraftToQuestionBankUseCase(
             k_repo, q_repo, on_promoted=rag_index.execute
         ),
+        batch_ingest=BatchExamIngestionUseCase(
+            extract_pdf=extract_pdf_uc,
+            answer_key_parser=ak_parser,
+            questions=q_repo,
+            ingest_knowledge=ingest_knowledge_uc,
+            on_completed=rag_index.execute,
+        ),
+        notices_repo=notices_repo,
+        attempts_repo=attempts_repo,
     )
 
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel
 
 from src.domain import BoardMetadata
 from src.presentation.dependencies import ServiceContainer, get_container
@@ -14,6 +15,91 @@ from src.presentation.schemas import (
 )
 
 router = APIRouter(prefix="/api/v1/extractions", tags=["extractions"])
+
+
+class BatchMatchedPairOut(BaseModel):
+    exam_filename: str
+    answer_key_filename: str
+    exam_uid: str
+    question_count: int
+    annulled_count: int
+    match_score: float
+
+
+class BatchUnmatchedExamOut(BaseModel):
+    exam_filename: str
+    exam_uid: str
+    question_count: int
+
+
+class BatchUnmatchedKeyOut(BaseModel):
+    answer_key_filename: str
+    entry_count: int
+
+
+class BatchKnowledgeMaterialOut(BaseModel):
+    filename: str
+    source_id: str
+
+
+class BatchIngestionReportOut(BaseModel):
+    matched_pairs: list[BatchMatchedPairOut]
+    unmatched_exams: list[BatchUnmatchedExamOut]
+    unmatched_answer_keys: list[BatchUnmatchedKeyOut]
+    knowledge_materials: list[BatchKnowledgeMaterialOut]
+
+
+@router.post("/batch", response_model=BatchIngestionReportOut)
+async def extract_batch(
+    files: list[UploadFile] = File(...),
+    enrich_images_with_llm: bool = Form(default=False),
+    container: ServiceContainer = Depends(get_container),
+) -> BatchIngestionReportOut:
+    if not files:
+        raise HTTPException(status_code=400, detail="Envie ao menos um arquivo PDF.")
+    loaded: list[tuple[str, bytes]] = []
+    for f in files:
+        content = await f.read()
+        if content:
+            loaded.append((f.filename or "arquivo.pdf", content))
+    if not loaded:
+        raise HTTPException(status_code=400, detail="Arquivos vazios.")
+
+    report = container.batch_ingest.execute(
+        loaded, enrich_images_with_llm=enrich_images_with_llm
+    )
+    return BatchIngestionReportOut(
+        matched_pairs=[
+            BatchMatchedPairOut(
+                exam_filename=p.exam_filename,
+                answer_key_filename=p.answer_key_filename,
+                exam_uid=p.exam_uid,
+                question_count=p.question_count,
+                annulled_count=p.annulled_count,
+                match_score=p.match_score,
+            )
+            for p in report.matched_pairs
+        ],
+        unmatched_exams=[
+            BatchUnmatchedExamOut(
+                exam_filename=u.exam_filename,
+                exam_uid=u.exam_uid,
+                question_count=u.question_count,
+            )
+            for u in report.unmatched_exams
+        ],
+        unmatched_answer_keys=[
+            BatchUnmatchedKeyOut(
+                answer_key_filename=k.answer_key_filename,
+                entry_count=k.entry_count,
+            )
+            for k in report.unmatched_answer_keys
+        ],
+        knowledge_materials=[
+            BatchKnowledgeMaterialOut(filename=m.filename, source_id=m.source_id)
+            for m in report.knowledge_materials
+        ],
+    )
 
 
 @router.post("/pdf", response_model=ExtractionResponse)

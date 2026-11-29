@@ -66,3 +66,23 @@ CREATE TABLE IF NOT EXISTS generated_drafts (
   promoted_question_uid TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS public_notices (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  raw_text TEXT NOT NULL,
+  extracted_nodes_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS exam_attempts (
+  id TEXT PRIMARY KEY,
+  edital_id TEXT,
+  edital_title TEXT,
+  board TEXT,
+  finished_at TEXT NOT NULL,
+  duration_seconds INTEGER NOT NULL,
+  question_results_json TEXT NOT NULL,
+  breakdown_by_topic_json TEXT NOT NULL,
+  distractor_errors_json TEXT NOT NULL
+);
