@@ -1,34 +1,34 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import {
-  AlternativeSet, ExamQuestion,
-  type AlternativeLetter, type DistractorJustification, type GenerationRequest, type IQuestionGeneratorGateway,
+  AlternativeSet,
+  ExamQuestion,
+  type DistractorJustification,
+  type IQuestionGeneratorGateway,
 } from "@/domain";
 import { delay } from "../delay";
-import { SEED_JUSTIFICATIONS } from "../fixtures/seed";
 
-const LETTERS: readonly AlternativeLetter[] = ["A", "B", "C", "D", "E"];
+const LETTERS = ["A", "B", "C", "D", "E"] as const;
 
 export interface FakeGeneratorOptions {
   readonly latencyMs?: number;
-  /** Question ids the fake blind solver answers wrongly (simulating ambiguity). */
   readonly unsolvableIds?: readonly string[];
+  readonly justifications?: Readonly<Record<string, readonly DistractorJustification[]>>;
 }
 
 export class FakeQuestionGeneratorGateway implements IQuestionGeneratorGateway {
   private counter = 0;
   private readonly latency: number;
   private readonly unsolvable: Set<string>;
-  private readonly justifications = new Map<string, readonly DistractorJustification[]>(
-    Object.entries(SEED_JUSTIFICATIONS)
-  );
+  private readonly justifications: Map<string, readonly DistractorJustification[]>;
 
   constructor(options: FakeGeneratorOptions = {}) {
-    this.latency = options.latencyMs ?? 250;
+    this.latency = options.latencyMs ?? 0;
     this.unsolvable = new Set(options.unsolvableIds ?? ["gen-seed-2"]);
+    this.justifications = new Map(Object.entries(options.justifications ?? {}));
   }
 
-  async generate(request: GenerationRequest): Promise<readonly ExamQuestion[]> {
+  async generate(request: Parameters<IQuestionGeneratorGateway["generate"]>[0]): Promise<readonly ExamQuestion[]> {
     await delay(this.latency);
     const out: ExamQuestion[] = [];
     for (let i = 0; i < request.quantity; i++) {
@@ -40,31 +40,49 @@ export class FakeQuestionGeneratorGateway implements IQuestionGeneratorGateway {
       const binary = n === 2;
       const texts = letters.map((_, idx) =>
         binary
-          ? (idx === 0 ? "Certo" : "Errado")
+          ? idx === 0
+            ? "Certo"
+            : "Errado"
           : `Alternativa ${idx === answerIndex ? "correta" : "plausível"} ${idx + 1} sobre o tema ${this.counter}`
       );
-      const alternatives = AlternativeSet.create(letters.map((letter, idx) => ({ letter, text: texts[idx]! })));
+      const alternatives = AlternativeSet.create(
+        letters.map((letter, idx) => ({ letter, text: texts[idx]! }))
+      );
       const answer = letters[answerIndex]!;
       out.push(
         ExamQuestion.create({
-          id, board: request.board, year: new Date().getFullYear(), organ: "TCE-GO",
-          role: "Analista de Controle Externo", discipline: "Gerada",
-          topicIds: request.topicIds, status: "generated", origin: "generated",
+          id,
+          board: request.board,
+          year: new Date().getFullYear(),
+          organ: "TCE-GO",
+          role: "Analista de Controle Externo",
+          discipline: "Gerada",
+          topicIds: request.topicIds,
+          status: "generated",
+          origin: "generated",
           statement: `[${request.bloomLevel}] Questão simulada ${this.counter} no estilo ${request.board}: assinale a alternativa correta.`,
-          alternatives, answer,
+          alternatives,
+          answer,
         })
       );
       this.justifications.set(
         id,
-        letters.filter((l) => l !== answer).map((letter) => ({
-          letter, cognitiveError: "Erro conceitual simulado", rationale: `Distrator ${letter} representa uma confusão comum no tema.`,
-        }))
+        letters
+          .filter((l) => l !== answer)
+          .map((letter) => ({
+            letter,
+            cognitiveError: "Erro conceitual simulado",
+            rationale: `Distrator ${letter} representa uma confusão comum no tema.`,
+          }))
       );
     }
     return out;
   }
 
-  async regenerateDistractors(question: ExamQuestion, letters: readonly AlternativeLetter[]): Promise<ExamQuestion> {
+  async regenerateDistractors(
+    question: ExamQuestion,
+    letters: readonly (typeof LETTERS)[number][]
+  ): Promise<ExamQuestion> {
     await delay(this.latency);
     const target = question.alternatives.get(question.answer).text.length;
     const set = new Set(letters.filter((l) => l !== question.answer));
@@ -78,7 +96,8 @@ export class FakeQuestionGeneratorGateway implements IQuestionGeneratorGateway {
     this.justifications.set(
       question.id,
       question.distractorLetters.map((letter) => ({
-        letter, cognitiveError: set.has(letter) ? "Distrator reformulado" : "Erro conceitual mantido",
+        letter,
+        cognitiveError: set.has(letter) ? "Distrator reformulado" : "Erro conceitual mantido",
         rationale: `Distrator ${letter} revisado para eliminar pistas de forma ou absolutismo.`,
       }))
     );
@@ -90,7 +109,7 @@ export class FakeQuestionGeneratorGateway implements IQuestionGeneratorGateway {
     return this.justifications.get(question.id) ?? [];
   }
 
-  async blindSolve(question: ExamQuestion): Promise<AlternativeLetter | null> {
+  async blindSolve(question: ExamQuestion): Promise<(typeof LETTERS)[number] | null> {
     await delay(this.latency / 2);
     if (this.unsolvable.has(question.id)) return question.distractorLetters[0] ?? null;
     return question.answer;

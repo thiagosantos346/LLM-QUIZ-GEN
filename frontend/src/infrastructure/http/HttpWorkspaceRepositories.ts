@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import {
+  ExamAttemptRecord,
+  PublicNotice,
+  SyllabusNode,
+  type ExamAttemptRecordProps,
+  type IExamAttemptRepository,
+  type IPublicNoticeRepository,
+} from "@/domain";
+
+interface PlainNode {
+  readonly id: string;
+  readonly title: string;
+  readonly children: readonly PlainNode[];
+}
+
+const serializeNode = (n: SyllabusNode): PlainNode => ({
+  id: n.id,
+  title: n.title,
+  children: n.children.map(serializeNode),
+});
+
+const deserializeNode = (p: PlainNode): SyllabusNode =>
+  new SyllabusNode({
+    id: p.id,
+    title: p.title,
+    children: (p.children ?? []).map(deserializeNode),
+  });
+
+export interface BatchIngestionReportDto {
+  readonly matched_pairs: ReadonlyArray<{
+    readonly exam_filename: string;
+    readonly answer_key_filename: string;
+    readonly exam_uid: string;
+    readonly question_count: number;
+    readonly annulled_count: number;
+    readonly match_score: number;
+  }>;
+  readonly unmatched_exams: ReadonlyArray<{
+    readonly exam_filename: string;
+    readonly exam_uid: string;
+    readonly question_count: number;
+  }>;
+  readonly unmatched_answer_keys: ReadonlyArray<{
+    readonly answer_key_filename: string;
+    readonly entry_count: number;
+  }>;
+  readonly knowledge_materials: ReadonlyArray<{
+    readonly filename: string;
+    readonly source_id: string;
+  }>;
+}
+
+export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
+  readonly baseUrl: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly cache = new Map<string, PublicNotice>();
+  private offline = false;
+
+  constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
+    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+  }
+
+  get isOffline(): boolean {
+    return this.offline;
+  }
+
+  async list(): Promise<readonly PublicNotice[]> {
+    try {
+      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/public-notices`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      this.offline = false;
+      const items = (await resp.json()) as Array<{
+        id: string;
+        title: string;
+        raw_text: string;
+        extracted_nodes: PlainNode[];
+        created_at: string;
+      }>;
+      this.cache.clear();
+      for (const item of items) {
+        const notice = PublicNotice.create({
+          id: item.id,
+          title: item.title,
+          rawText: item.raw_text,
+          extractedNodes: (item.extracted_nodes ?? []).map(deserializeNode),
+          createdAt: item.created_at,
+        });
+        this.cache.set(notice.id, notice);
+      }
+    } catch {
+      this.offline = true;
+    }
+    return [...this.cache.values()];
+  }
+
+  async findById(id: string): Promise<PublicNotice | null> {
+    if (this.cache.has(id)) return this.cache.get(id) ?? null;
+    await this.list();
+    return this.cache.get(id) ?? null;
+  }
+
+  async save(notice: PublicNotice): Promise<void> {
+    this.cache.set(notice.id, notice);
+    try {
+      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/public-notices`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: notice.id,
+          title: notice.title,
+          raw_text: notice.rawText,
+          extracted_nodes: notice.extractedNodes.map(serializeNode),
+          created_at: notice.createdAt,
+        }),
+      });
+      this.offline = !resp.ok;
+    } catch {
+      this.offline = true;
+    }
+  }
+
+  async remove(id: string): Promise<void> {
+    this.cache.delete(id);
+    try {
+      await this.fetchFn(`${this.baseUrl}/api/v1/public-notices/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    } catch {
+      this.offline = true;
+    }
+  }
+}
+
+export class HttpExamAttemptRepository implements IExamAttemptRepository {
+  readonly baseUrl: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly cache = new Map<string, ExamAttemptRecord>();
+
+  constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
+    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+  }
+
+  async list(editalId?: string): Promise<readonly ExamAttemptRecord[]> {
+    try {
+      const qs = editalId ? `?edital_id=${encodeURIComponent(editalId)}` : "";
+      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/attempts${qs}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const items = (await resp.json()) as Array<{
+        id: string;
+        edital_id?: string | null;
+        edital_title?: string | null;
+        board?: string | null;
+        finished_at: string;
+        duration_seconds: number;
+        question_results: ExamAttemptRecordProps["questionResults"];
+        breakdown_by_topic: ExamAttemptRecordProps["breakdownByTopic"];
+        distractor_errors: ExamAttemptRecordProps["distractorErrors"];
+      }>;
+      for (const item of items) {
+        this.cache.set(
+          item.id,
+          ExamAttemptRecord.create({
+            id: item.id,
+            editalId: item.edital_id ?? undefined,
+            editalTitle: item.edital_title ?? undefined,
+            board: item.board ?? undefined,
+            finishedAt: item.finished_at,
+            durationSeconds: item.duration_seconds,
+            questionResults: item.question_results ?? [],
+            breakdownByTopic: item.breakdown_by_topic ?? [],
+            distractorErrors: item.distractor_errors ?? [],
+          })
+        );
+      }
+    } catch {
+      // Offline: return cached attempts
+    }
+    const all = [...this.cache.values()];
+    return editalId ? all.filter((a) => a.editalId === editalId) : all;
+  }
+
+  async findById(id: string): Promise<ExamAttemptRecord | null> {
+    return this.cache.get(id) ?? null;
+  }
+
+  async save(attempt: ExamAttemptRecord): Promise<void> {
+    this.cache.set(attempt.id, attempt);
+    try {
+      await this.fetchFn(`${this.baseUrl}/api/v1/attempts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: attempt.id,
+          edital_id: attempt.editalId ?? null,
+          edital_title: attempt.editalTitle ?? null,
+          board: attempt.board ?? null,
+          finished_at: attempt.finishedAt,
+          duration_seconds: attempt.durationSeconds,
+          question_results: attempt.questionResults,
+          breakdown_by_topic: attempt.breakdownByTopic,
+          distractor_errors: attempt.distractorErrors,
+        }),
+      });
+    } catch {
+      // Ignore network error when offline
+    }
+  }
+}
+
+export class HttpBatchExtractor {
+  readonly baseUrl: string;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
+    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+  }
+
+  async extractBatch(files: readonly File[]): Promise<BatchIngestionReportDto> {
+    const form = new FormData();
+    for (const file of files) {
+      form.append("files", file);
+    }
+    const resp = await this.fetchFn(`${this.baseUrl}/api/v1/extractions/batch`, {
+      method: "POST",
+      body: form,
+    });
+    if (!resp.ok) {
+      throw new Error(`Falha ao enviar lote (HTTP ${resp.status}).`);
+    }
+    return (await resp.json()) as BatchIngestionReportDto;
+  }
+}

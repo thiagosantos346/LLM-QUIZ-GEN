@@ -17,12 +17,9 @@ import {
   InMemoryExamQuestionRepository,
   InMemoryPublicNoticeRepository,
   InMemorySyllabusRepository,
-  SYLLABUS_TREE,
-  TCE_GO_TI_RAW_TEXT,
-  seedExamAttempts,
-  seedPublicNotices,
-  seedQuestions,
 } from "@/infrastructure";
+import { SEED_JUSTIFICATIONS, SYLLABUS_TREE, seedQuestions } from "../fixtures/seed";
+import { TCE_GO_TI_RAW_TEXT, seedExamAttempts, seedPublicNotices } from "../fixtures/tceGoTiNotice";
 
 const fast = { latencyMs: 0 };
 let noticesRepo: InMemoryPublicNoticeRepository;
@@ -36,7 +33,7 @@ beforeEach(() => {
   attemptsRepo = new InMemoryExamAttemptRepository(seedExamAttempts(), fast);
   questionsRepo = new InMemoryExamQuestionRepository(seedQuestions(), fast);
   syllabusRepo = new InMemorySyllabusRepository(SYLLABUS_TREE, 0);
-  gateway = new FakeQuestionGeneratorGateway(fast);
+  gateway = new FakeQuestionGeneratorGateway({ latencyMs: 0, justifications: SEED_JUSTIFICATIONS });
 });
 
 describe("SyllabusExtractorService — TCE GO - TI", () => {

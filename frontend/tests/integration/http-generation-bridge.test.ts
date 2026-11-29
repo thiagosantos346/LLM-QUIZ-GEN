@@ -8,6 +8,7 @@ import {
   InMemoryProviderConfigRepository,
   type BackendDraftDto,
 } from "@/infrastructure";
+import { seedProviderProfiles } from "../fixtures/seed";
 
 const sampleDraft: BackendDraftDto = {
   id: "draft-http-1",
@@ -71,7 +72,7 @@ describe("HttpQuestionGeneratorGateway & HttpProviderConfigRepository", () => {
 
     const provRepo = new HttpProviderConfigRepository({
       fetchImpl: offlineFetch,
-      fallback: new InMemoryProviderConfigRepository(undefined, { latencyMs: 0 }),
+      fallback: new InMemoryProviderConfigRepository(seedProviderProfiles(), { latencyMs: 0 }),
     });
     expect((await provRepo.list()).length).toBe(3);
   });

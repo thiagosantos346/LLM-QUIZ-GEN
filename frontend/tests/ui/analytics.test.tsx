@@ -3,10 +3,11 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { createServices, NotebookApp } from "@/presentation";
+import { NotebookApp } from "@/presentation";
+import { createSeededTestServices } from "../fixtures/testServices";
 
 const setup = () => {
-  render(<NotebookApp services={createServices({ latencyMs: 0, persist: false })} />);
+  render(<NotebookApp services={createSeededTestServices()} />);
   return userEvent.setup();
 };
 

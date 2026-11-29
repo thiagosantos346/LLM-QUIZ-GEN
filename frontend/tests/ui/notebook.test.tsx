@@ -3,13 +3,14 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { createServices, NotebookApp } from "@/presentation";
+import { NotebookApp } from "@/presentation";
 import { RichContent } from "@/presentation/components/shared/RichContent";
 import { SyllabusTree } from "@/presentation/components/sources/SyllabusTree";
-import { SYLLABUS_TREE } from "@/infrastructure";
 import { useState } from "react";
+import { SYLLABUS_TREE } from "../fixtures/seed";
+import { createSeededTestServices } from "../fixtures/testServices";
 
-const app = () => render(<NotebookApp services={createServices({ latencyMs: 0 })} />);
+const app = () => render(<NotebookApp services={createSeededTestServices()} />);
 
 describe("RichContent", () => {
   it("renders KaTeX formulas, bold text and markdown tables", () => {

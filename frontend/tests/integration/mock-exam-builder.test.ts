@@ -14,9 +14,8 @@ import {
   FakeQuestionGeneratorGateway,
   InMemoryExamQuestionRepository,
   InMemorySyllabusRepository,
-  SYLLABUS_TREE,
-  seedQuestions,
 } from "@/infrastructure";
+import { SEED_JUSTIFICATIONS, SYLLABUS_TREE, seedQuestions } from "../fixtures/seed";
 
 const fast = { latencyMs: 0 };
 let questions: InMemoryExamQuestionRepository;
@@ -26,7 +25,7 @@ let gateway: FakeQuestionGeneratorGateway;
 beforeEach(() => {
   questions = new InMemoryExamQuestionRepository(seedQuestions(), fast);
   syllabus = new InMemorySyllabusRepository(SYLLABUS_TREE, 0);
-  gateway = new FakeQuestionGeneratorGateway(fast);
+  gateway = new FakeQuestionGeneratorGateway({ latencyMs: 0, justifications: SEED_JUSTIFICATIONS });
 });
 
 describe("SyllabusTextMatcherService", () => {

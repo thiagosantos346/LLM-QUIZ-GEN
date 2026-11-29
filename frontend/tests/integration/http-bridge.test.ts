@@ -6,9 +6,9 @@ import {
   HttpExamQuestionRepository,
   HttpPdfExtractor,
   InMemoryExamQuestionRepository,
-  seedQuestions,
   type BackendQuestionDto,
 } from "@/infrastructure";
+import { seedQuestions } from "../fixtures/seed";
 
 const sampleDto: BackendQuestionDto = {
   uid: "exam-http-q1",

@@ -14,9 +14,8 @@ import {
   FakeQuestionGeneratorGateway,
   InMemoryExamQuestionRepository,
   InMemorySyllabusRepository,
-  SYLLABUS_TREE,
-  seedQuestions,
 } from "@/infrastructure";
+import { SEED_JUSTIFICATIONS, SYLLABUS_TREE, seedQuestions } from "../fixtures/seed";
 
 const feature = loadFeature("./tests/bdd/mock-exam-builder.feature");
 const fast = { latencyMs: 0 };
@@ -73,7 +72,7 @@ defineFeature(feature, (test) => {
         qId = id;
         session = await new RunMockExamSessionUseCase(
           new InMemoryExamQuestionRepository(seedQuestions(), fast),
-          new FakeQuestionGeneratorGateway(fast)
+          new FakeQuestionGeneratorGateway({ latencyMs: 0, justifications: SEED_JUSTIFICATIONS })
         ).start({ questionIds: [id], durationSeconds: 120, feedbackMode: mode as FeedbackMode });
       }
     );
@@ -101,7 +100,7 @@ defineFeature(feature, (test) => {
         qId = id;
         session = await new RunMockExamSessionUseCase(
           new InMemoryExamQuestionRepository(seedQuestions(), fast),
-          new FakeQuestionGeneratorGateway(fast)
+          new FakeQuestionGeneratorGateway({ latencyMs: 0, justifications: SEED_JUSTIFICATIONS })
         ).start({ questionIds: [id], durationSeconds: 120, feedbackMode: mode as FeedbackMode });
       }
     );

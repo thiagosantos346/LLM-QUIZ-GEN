@@ -14,8 +14,8 @@ import {
   InMemoryExamAttemptRepository,
   InMemoryExamQuestionRepository,
   InMemoryPublicNoticeRepository,
-  seedQuestions,
 } from "@/infrastructure";
+import { SEED_JUSTIFICATIONS, seedQuestions } from "../fixtures/seed";
 
 const feature = loadFeature("./tests/bdd/edital-analytics.feature");
 const fast = { latencyMs: 0 };
@@ -37,7 +37,7 @@ defineFeature(feature, (test) => {
       noticesRepo = new InMemoryPublicNoticeRepository([], fast);
       attemptsRepo = new InMemoryExamAttemptRepository([], fast);
       questionsRepo = new InMemoryExamQuestionRepository(seedQuestions(), fast);
-      gateway = new FakeQuestionGeneratorGateway(fast);
+      gateway = new FakeQuestionGeneratorGateway({ latencyMs: 0, justifications: SEED_JUSTIFICATIONS });
     });
 
     when(

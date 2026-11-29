@@ -87,11 +87,16 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
   readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly fallback: InMemoryExamQuestionRepository;
+  private offline = false;
 
   constructor(options: HttpRepositoryOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
     this.fetchFn = options.fetchImpl ?? globalThis.fetch;
-    this.fallback = options.fallback ?? new InMemoryExamQuestionRepository();
+    this.fallback = options.fallback ?? new InMemoryExamQuestionRepository([]);
+  }
+
+  get isOffline(): boolean {
+    return this.offline;
   }
 
   async save(question: ExamQuestion): Promise<void> {
@@ -103,10 +108,12 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
     if (local) return local;
     try {
       const resp = await this.fetchFn(`${this.baseUrl}/api/v1/questions/${encodeURIComponent(id)}`);
+      this.offline = false;
       if (!resp.ok) return null;
       const dto = (await resp.json()) as BackendQuestionDto;
       return mapBackendQuestion(dto, this.baseUrl);
     } catch {
+      this.offline = true;
       return null;
     }
   }
@@ -117,14 +124,14 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
       if (filter.board) params.set("board", filter.board);
       const qs = params.toString();
       const resp = await this.fetchFn(`${this.baseUrl}/api/v1/questions${qs ? `?${qs}` : ""}`);
-      if (resp.ok) {
-        const dtos = (await resp.json()) as BackendQuestionDto[];
-        for (const dto of dtos) {
-          await this.fallback.save(mapBackendQuestion(dto, this.baseUrl));
-        }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      this.offline = false;
+      const dtos = (await resp.json()) as BackendQuestionDto[];
+      for (const dto of dtos) {
+        await this.fallback.save(mapBackendQuestion(dto, this.baseUrl));
       }
     } catch {
-      // Backend offline — seamlessly fall back to in-memory seed/store
+      this.offline = true;
     }
     return this.fallback.list(filter);
   }

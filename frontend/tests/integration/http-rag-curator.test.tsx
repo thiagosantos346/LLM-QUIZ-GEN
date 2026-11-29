@@ -2,8 +2,9 @@
 
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { HttpRagCuratorGateway, seedQuestions } from "@/infrastructure";
+import { HttpRagCuratorGateway } from "@/infrastructure";
 import { QuestionExplorer } from "@/presentation/components/workspace/QuestionExplorer";
+import { seedQuestions } from "../fixtures/seed";
 
 describe("HttpRagCuratorGateway & Pyramid badge", () => {
   it("parses /api/v1/rag/match-syllabus and falls back to null when offline", async () => {

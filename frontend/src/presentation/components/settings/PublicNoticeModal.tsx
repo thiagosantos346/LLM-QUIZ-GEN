@@ -3,7 +3,7 @@
 "use client";
 
 import { useMemo, useState, type FormEvent } from "react";
-import type { PublicNotice } from "@/domain";
+import { TCE_GO_TI_RAW_TEXT, type PublicNotice } from "@/domain";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 
@@ -124,7 +124,19 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
           </div>
 
           <form onSubmit={(e) => void submit(e)} aria-label="Cadastrar novo edital" className="space-y-3">
-            <h3 className="font-display text-sm font-bold text-slate-800">Novo Edital</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-slate-800">Novo Edital</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setTitle("TCE GO - TI");
+                  setRawText(TCE_GO_TI_RAW_TEXT);
+                }}
+                className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              >
+                Carregar Template TCE-GO TI (Cargo B02)
+              </button>
+            </div>
             <label className="block space-y-1 text-xs font-medium text-slate-600">
               Título do Edital
               <input

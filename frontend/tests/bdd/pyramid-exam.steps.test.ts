@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { defineFeature, loadFeature } from "jest-cucumber";
 import { expect } from "vitest";
@@ -7,8 +7,9 @@ import {
 } from "@/application";
 import type { AlternativeLetter } from "@/domain";
 import {
-  FakeQuestionGeneratorGateway, InMemoryExamQuestionRepository, InMemorySyllabusRepository, SYLLABUS_TREE,
+  FakeQuestionGeneratorGateway, InMemoryExamQuestionRepository, InMemorySyllabusRepository,
 } from "@/infrastructure";
+import { SEED_JUSTIFICATIONS, SYLLABUS_TREE, seedQuestions } from "../fixtures/seed";
 
 const feature = loadFeature("./tests/bdd/pyramid-exam.feature");
 const fast = { latencyMs: 0 };
@@ -19,7 +20,7 @@ defineFeature(feature, (test) => {
     let result: readonly QuestionMatch[];
     given("o banco de questões mockado e o edital carregados", () => {
       uc = new FilterQuestionsByPyramidUseCase(
-        new InMemoryExamQuestionRepository(undefined, fast), new InMemorySyllabusRepository(undefined, 0)
+        new InMemoryExamQuestionRepository(seedQuestions(), fast), new InMemorySyllabusRepository(SYLLABUS_TREE, 0)
       );
     });
     when(/^seleciono o tópico "([^"]*)" na pirâmide$/, async (title: string) => {
@@ -39,7 +40,8 @@ defineFeature(feature, (test) => {
     let result: ReturnType<ExamSession["finish"]>;
     given(/^uma sessão de simulado com a questão "([^"]*)"$/, async (id: string) => {
       session = await new RunMockExamSessionUseCase(
-        new InMemoryExamQuestionRepository(undefined, fast), new FakeQuestionGeneratorGateway(fast)
+        new InMemoryExamQuestionRepository(seedQuestions(), fast),
+        new FakeQuestionGeneratorGateway({ latencyMs: 0, justifications: SEED_JUSTIFICATIONS })
       ).start({ questionIds: [id], durationSeconds: 60 });
     });
     when(/^marco a alternativa "([A-E])" e finalizo o simulado$/, (letter: string) => {

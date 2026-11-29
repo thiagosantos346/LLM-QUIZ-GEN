@@ -10,4 +10,5 @@ export * from "./entities/LlmProviderProfile";
 export * from "./value-objects/AlternativeSet";
 export * from "./value-objects/LatexContent";
 export * from "./ports/repositories";
+export * from "./templates/tceGoTiTemplate";
 

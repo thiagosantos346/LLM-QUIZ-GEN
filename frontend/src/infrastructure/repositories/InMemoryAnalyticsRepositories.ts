@@ -9,7 +9,6 @@ import {
   type IPublicNoticeRepository,
 } from "@/domain";
 import { delay } from "../delay";
-import { seedExamAttempts, seedPublicNotices } from "../fixtures/tceGoTiNotice";
 
 interface PlainNode {
   readonly id: string;
@@ -47,8 +46,8 @@ export class InMemoryPublicNoticeRepository implements IPublicNoticeRepository {
   private readonly latency: number;
   private readonly persist: boolean;
 
-  constructor(seed: readonly PublicNotice[] = seedPublicNotices(), options: StorageOptions = {}) {
-    this.latency = options.latencyMs ?? 60;
+  constructor(seed: readonly PublicNotice[] = [], options: StorageOptions = {}) {
+    this.latency = options.latencyMs ?? 0;
     this.persist = canUseStorage(options.persist);
     if (this.persist) {
       const saved = this.loadFromStorage();
@@ -97,7 +96,7 @@ export class InMemoryPublicNoticeRepository implements IPublicNoticeRepository {
       }));
       window.localStorage.setItem(NOTICES_KEY, JSON.stringify(payload));
     } catch {
-      // Ignore quota errors in browser storage
+      // Ignore quota errors
     }
   }
 
@@ -129,8 +128,8 @@ export class InMemoryExamAttemptRepository implements IExamAttemptRepository {
   private readonly latency: number;
   private readonly persist: boolean;
 
-  constructor(seed: readonly ExamAttemptRecord[] = seedExamAttempts(), options: StorageOptions = {}) {
-    this.latency = options.latencyMs ?? 60;
+  constructor(seed: readonly ExamAttemptRecord[] = [], options: StorageOptions = {}) {
+    this.latency = options.latencyMs ?? 0;
     this.persist = canUseStorage(options.persist);
     if (this.persist) {
       const saved = this.loadFromStorage();
@@ -169,7 +168,7 @@ export class InMemoryExamAttemptRepository implements IExamAttemptRepository {
       }));
       window.localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(payload));
     } catch {
-      // Ignore quota errors in browser storage
+      // Ignore quota errors
     }
   }
 

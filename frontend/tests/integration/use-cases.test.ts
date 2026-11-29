@@ -8,8 +8,11 @@ import {
 } from "@/application";
 import {
   FakePdfExtractor, FakeQuestionGeneratorGateway, InMemoryExamQuestionRepository,
-  InMemoryProviderConfigRepository, InMemorySyllabusRepository, seedProviderProfiles, seedQuestions,
+  InMemoryProviderConfigRepository, InMemorySyllabusRepository,
 } from "@/infrastructure";
+import {
+  SEED_JUSTIFICATIONS, SYLLABUS_TREE, seedProviderProfiles, seedQuestions,
+} from "../fixtures/seed";
 
 const fast = { latencyMs: 0 };
 let questions: InMemoryExamQuestionRepository;
@@ -18,8 +21,8 @@ let gateway: FakeQuestionGeneratorGateway;
 
 beforeEach(() => {
   questions = new InMemoryExamQuestionRepository(seedQuestions(), fast);
-  syllabus = new InMemorySyllabusRepository(undefined, 0);
-  gateway = new FakeQuestionGeneratorGateway(fast);
+  syllabus = new InMemorySyllabusRepository(SYLLABUS_TREE, 0);
+  gateway = new FakeQuestionGeneratorGateway({ latencyMs: 0, justifications: SEED_JUSTIFICATIONS });
 });
 
 describe("seed dataset", () => {

@@ -1,11 +1,15 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import type {
-  ExamQuestion, IProviderConfigRepository, IQuestionRepository, ISyllabusRepository, LlmProviderProfile,
-  QuestionFilter, SyllabusNode,
+  ExamQuestion,
+  IProviderConfigRepository,
+  IQuestionRepository,
+  ISyllabusRepository,
+  LlmProviderProfile,
+  QuestionFilter,
+  SyllabusNode,
 } from "@/domain";
 import { delay } from "../delay";
-import { SYLLABUS_TREE, seedProviderProfiles, seedQuestions } from "../fixtures/seed";
 
 export interface InMemoryOptions {
   readonly latencyMs?: number;
@@ -15,9 +19,9 @@ export class InMemoryExamQuestionRepository implements IQuestionRepository {
   private readonly store = new Map<string, ExamQuestion>();
   private readonly latency: number;
 
-  constructor(seed: readonly ExamQuestion[] = seedQuestions(), options: InMemoryOptions = {}) {
+  constructor(seed: readonly ExamQuestion[] = [], options: InMemoryOptions = {}) {
     seed.forEach((q) => this.store.set(q.id, q));
-    this.latency = options.latencyMs ?? 120;
+    this.latency = options.latencyMs ?? 0;
   }
 
   async save(question: ExamQuestion): Promise<void> {
@@ -44,8 +48,8 @@ export class InMemoryExamQuestionRepository implements IQuestionRepository {
 
 export class InMemorySyllabusRepository implements ISyllabusRepository {
   constructor(
-    private readonly tree: readonly SyllabusNode[] = SYLLABUS_TREE,
-    private readonly latency = 80
+    private readonly tree: readonly SyllabusNode[] = [],
+    private readonly latency = 0
   ) {}
 
   async getTree(): Promise<readonly SyllabusNode[]> {
@@ -59,10 +63,10 @@ export class InMemoryProviderConfigRepository implements IProviderConfigReposito
   private activeId: string | null;
   private readonly latency: number;
 
-  constructor(seed: readonly LlmProviderProfile[] = seedProviderProfiles(), options: InMemoryOptions = {}) {
+  constructor(seed: readonly LlmProviderProfile[] = [], options: InMemoryOptions = {}) {
     seed.forEach((p) => this.store.set(p.id, p));
     this.activeId = seed[0]?.id ?? null;
-    this.latency = options.latencyMs ?? 60;
+    this.latency = options.latencyMs ?? 0;
   }
 
   async list() {

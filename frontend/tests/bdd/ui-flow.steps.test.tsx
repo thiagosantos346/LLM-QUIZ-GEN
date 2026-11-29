@@ -1,10 +1,11 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { defineFeature, loadFeature } from "jest-cucumber";
 import { expect } from "vitest";
-import { createServices, NotebookApp } from "@/presentation";
+import { NotebookApp } from "@/presentation";
+import { createSeededTestServices } from "../fixtures/testServices";
 
 const feature = loadFeature("./tests/bdd/ui-flow.feature");
 
@@ -12,7 +13,7 @@ defineFeature(feature, (test) => {
   test("Gerar questão no estilo de uma banca e auditar no Quality Studio", ({ given, when, then }) => {
     let user: ReturnType<typeof userEvent.setup>;
     given("que abri o estúdio de engenharia de questões", () => {
-      render(<NotebookApp services={createServices({ latencyMs: 0 })} />);
+      render(<NotebookApp services={createSeededTestServices()} />);
       user = userEvent.setup();
     });
     when(/^gero (\d+) questões no estilo "([^"]*)"$/, async (qty: string, board: string) => {
