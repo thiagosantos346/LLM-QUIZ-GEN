@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -42,6 +43,7 @@ class ExtractExamFromPdfUseCase:
         providers: ILlmProfileRepository,
         vision_enricher: IVisionEnricherPort,
         assets_dir: Path,
+        on_saved: Callable[[], object] | None = None,
     ) -> None:
         self._pdf_parser = pdf_parser
         self._answer_key_parser = answer_key_parser
@@ -49,6 +51,7 @@ class ExtractExamFromPdfUseCase:
         self._providers = providers
         self._vision = vision_enricher
         self._assets_dir = assets_dir
+        self._on_saved = on_saved
 
     def execute(
         self,
@@ -82,6 +85,8 @@ class ExtractExamFromPdfUseCase:
                 normalized = [self._enrich_if_needed(q, active) for q in normalized]
 
         self._questions.save_many(normalized)
+        if self._on_saved is not None:
+            self._on_saved()
         return normalized
 
     def _normalize_asset_names(
@@ -128,10 +133,12 @@ class ExtractExamFromUrlUseCase:
         web_parser: IWebParserPort,
         answer_key_parser: PdfAnswerKeyParser,
         questions: IQuestionRepository,
+        on_saved: Callable[[], object] | None = None,
     ) -> None:
         self._web_parser = web_parser
         self._answer_key_parser = answer_key_parser
         self._questions = questions
+        self._on_saved = on_saved
 
     def execute(
         self,
@@ -151,6 +158,8 @@ class ExtractExamFromUrlUseCase:
         pages = [ParsedPage(page_number=1, markdown_text=text)]
         extracted = WebHtmlParserStrategy().segment(pages, resolved_uid, metadata, answer_key)
         self._questions.save_many(extracted)
+        if self._on_saved is not None:
+            self._on_saved()
         return extracted
 
 

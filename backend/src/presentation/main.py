@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from src.presentation.api.v1.routes_extractions import router as extractions_router
 from src.presentation.api.v1.routes_providers import router as providers_router
 from src.presentation.api.v1.routes_questions import router as questions_router
+from src.presentation.api.v1.routes_rag import router as rag_router
 from src.presentation.dependencies import ServiceContainer, build_container, set_container
 
 
@@ -45,6 +46,7 @@ def create_app(container: ServiceContainer | None = None) -> FastAPI:
     app.include_router(extractions_router)
     app.include_router(questions_router)
     app.include_router(providers_router)
+    app.include_router(rag_router)
     return app
 
 

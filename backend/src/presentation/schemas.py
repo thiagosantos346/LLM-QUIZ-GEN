@@ -5,7 +5,15 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from src.domain import AnswerKeyStatus, ExtractedQuestion, LlmProfile, LlmRole, ProviderKind
+from src.domain import (
+    AnswerKeyStatus,
+    ExtractedQuestion,
+    IndexSyncStatus,
+    LlmProfile,
+    LlmRole,
+    ProviderKind,
+    PyramidMatchResult,
+)
 
 
 class AssetOut(BaseModel):
@@ -105,4 +113,64 @@ class LlmProfileOut(BaseModel):
             role=p.role,
             is_active=p.is_active,
             has_api_key=bool(p.api_key.strip()),
+        )
+
+
+class IndexSyncStatusOut(BaseModel):
+    total_questions: int
+    indexed_vectors: int
+    pending_count: int
+    embedding_model: str
+
+    @classmethod
+    def from_domain(cls, s: IndexSyncStatus) -> IndexSyncStatusOut:
+        return cls(
+            total_questions=s.total_questions,
+            indexed_vectors=s.indexed_vectors,
+            pending_count=s.pending_count,
+            embedding_model=s.embedding_model,
+        )
+
+
+class SyllabusTopicIn(BaseModel):
+    topic_id: str
+    title: str
+    keywords: list[str] = Field(default_factory=list)
+    parent_axis: str | None = None
+
+
+class MatchSyllabusRequest(BaseModel):
+    topics: list[SyllabusTopicIn]
+    board: str | None = None
+    year: int | None = None
+    apenas_piramide: bool = False
+    top_k_per_topic: int = 10
+
+
+class TopicAdherenceOut(BaseModel):
+    topic_id: str
+    title: str
+    score: float
+
+
+class PyramidMatchOut(BaseModel):
+    question_uid: str
+    overall_score: float
+    vector_score: float
+    lexical_score: float
+    matched_topics: list[TopicAdherenceOut]
+    is_pyramid_question: bool
+
+    @classmethod
+    def from_domain(cls, m: PyramidMatchResult) -> PyramidMatchOut:
+        return cls(
+            question_uid=m.question_uid,
+            overall_score=m.overall_score,
+            vector_score=m.vector_score,
+            lexical_score=m.lexical_score,
+            matched_topics=[
+                TopicAdherenceOut(topic_id=t.topic_id, title=t.title, score=t.score)
+                for t in m.matched_topics
+            ],
+            is_pyramid_question=m.is_pyramid_question,
         )

@@ -13,6 +13,12 @@ from src.application.use_cases.extraction_use_cases import (
     ListExtractedQuestionsUseCase,
     ManageLlmProfilesUseCase,
 )
+from src.application.use_cases.rag_use_cases import (
+    IndexQuestionsForRagUseCase,
+    MapSyllabusToQuestionsUseCase,
+    RecommendStudyPyramidUseCase,
+)
+from src.domain import IEmbeddingGatewayPort, LlmProfile
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleVisionEnricher
 from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
 from src.infrastructure.parsers.pdf_parser import DoclingPdfParserAdapter
@@ -21,6 +27,12 @@ from src.infrastructure.persistence.sqlite_repositories import (
     SqliteProviderRepository,
     SqliteQuestionRepository,
 )
+from src.infrastructure.rag.lexical_search import Bm25LexicalSearchAdapter
+from src.infrastructure.rag.openai_embeddings import (
+    DeterministicHashEmbeddingAdapter,
+    OpenAiCompatibleEmbeddingAdapter,
+)
+from src.infrastructure.rag.vector_store import ChromaVectorStoreAdapter
 
 
 @dataclass
@@ -30,22 +42,56 @@ class ServiceContainer:
     extract_url: ExtractExamFromUrlUseCase
     questions: ListExtractedQuestionsUseCase
     providers: ManageLlmProfilesUseCase
+    rag_index: IndexQuestionsForRagUseCase
+    rag_match: MapSyllabusToQuestionsUseCase
+    rag_recommend: RecommendStudyPyramidUseCase
+
+
+def _resolve_embedder() -> IEmbeddingGatewayPort:
+    embed_url = os.getenv("EXAM_ENGINE_EMBED_URL")
+    if embed_url:
+        profile = LlmProfile(
+            id="env-embed",
+            name="Configured Embedder",
+            kind="ollama",
+            base_url=embed_url,
+            api_key=os.getenv("EXAM_ENGINE_EMBED_API_KEY", ""),
+            model_id=os.getenv("EXAM_ENGINE_EMBED_MODEL", "nomic-embed-text"),
+            role="parser_helper",
+        )
+        return OpenAiCompatibleEmbeddingAdapter(profile)
+    return DeterministicHashEmbeddingAdapter()
 
 
 def build_container(
     db_path: Path | None = None,
     assets_dir: Path | None = None,
+    chroma_dir: Path | None = None,
 ) -> ServiceContainer:
     root = Path(__file__).resolve().parents[2]
     resolved_db = db_path or Path(os.getenv("EXAM_ENGINE_DB", root / "storage" / "exam_engine.db"))
     resolved_assets = assets_dir or Path(
         os.getenv("EXAM_ENGINE_ASSETS_DIR", root / "storage" / "assets")
     )
+    resolved_chroma = chroma_dir or Path(
+        os.getenv("EXAM_ENGINE_CHROMA_DIR", root / "storage" / "chroma")
+    )
     resolved_assets.mkdir(parents=True, exist_ok=True)
+    resolved_chroma.mkdir(parents=True, exist_ok=True)
 
     q_repo = SqliteQuestionRepository(resolved_db)
     p_repo = SqliteProviderRepository(resolved_db)
     ak_parser = PdfAnswerKeyParser()
+
+    embedder = _resolve_embedder()
+    vector_store = ChromaVectorStoreAdapter(resolved_chroma)
+    lexical_search = Bm25LexicalSearchAdapter()
+
+    rag_index = IndexQuestionsForRagUseCase(q_repo, embedder, vector_store, lexical_search)
+    rag_match = MapSyllabusToQuestionsUseCase(q_repo, embedder, vector_store, lexical_search)
+    rag_recommend = RecommendStudyPyramidUseCase(rag_match)
+    if q_repo.list_all():
+        rag_index.execute()
 
     return ServiceContainer(
         assets_dir=resolved_assets,
@@ -56,14 +102,19 @@ def build_container(
             providers=p_repo,
             vision_enricher=OpenAiCompatibleVisionEnricher(),
             assets_dir=resolved_assets,
+            on_saved=rag_index.execute,
         ),
         extract_url=ExtractExamFromUrlUseCase(
             web_parser=BeautifulSoupWebParser(),
             answer_key_parser=ak_parser,
             questions=q_repo,
+            on_saved=rag_index.execute,
         ),
         questions=ListExtractedQuestionsUseCase(q_repo),
         providers=ManageLlmProfilesUseCase(p_repo),
+        rag_index=rag_index,
+        rag_match=rag_match,
+        rag_recommend=rag_recommend,
     )
 
 
