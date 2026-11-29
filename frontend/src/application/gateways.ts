@@ -33,3 +33,34 @@ export class LlmGatewayFactory {
     return creator(profile);
   }
 }
+
+import type {
+  AlternativeLetter, DistractorJustification, ExamQuestion, GenerationRequest,
+} from "@/domain";
+
+/** Adapter: routes every call to the gateway of the currently active provider profile. */
+export class ActiveProfileGateway implements IQuestionGeneratorGateway {
+  constructor(
+    private readonly factory: LlmGatewayFactory,
+    private readonly resolveActive: () => Promise<LlmProviderProfile | null>
+  ) {}
+
+  private async current(): Promise<IQuestionGeneratorGateway> {
+    const profile = await this.resolveActive();
+    if (!profile) throw new Error("Nenhum perfil LLM ativo. Configure um provedor.");
+    return this.factory.create(profile);
+  }
+
+  async generate(request: GenerationRequest): Promise<readonly ExamQuestion[]> {
+    return (await this.current()).generate(request);
+  }
+  async regenerateDistractors(q: ExamQuestion, letters: readonly AlternativeLetter[]): Promise<ExamQuestion> {
+    return (await this.current()).regenerateDistractors(q, letters);
+  }
+  async explainDistractors(q: ExamQuestion): Promise<readonly DistractorJustification[]> {
+    return (await this.current()).explainDistractors(q);
+  }
+  async blindSolve(q: ExamQuestion): Promise<AlternativeLetter | null> {
+    return (await this.current()).blindSolve(q);
+  }
+}
