@@ -1,6 +1,8 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
+import type { ExamAttemptRecord } from "../entities/ExamAttemptRecord";
 import type { ExamQuestion, QuestionStatus } from "../entities/ExamQuestion";
+import type { PublicNotice } from "../entities/PublicNotice";
 import type { SyllabusNode } from "../entities/SyllabusNode";
 import type { DistractorJustification } from "../entities/GeneratedItemAudit";
 import type { LlmProviderProfile } from "../entities/LlmProviderProfile";
@@ -29,6 +31,19 @@ export interface IProviderConfigRepository {
   remove(id: string): Promise<void>;
   getActiveId(): Promise<string | null>;
   setActiveId(id: string): Promise<void>;
+}
+
+export interface IPublicNoticeRepository {
+  list(): Promise<readonly PublicNotice[]>;
+  findById(id: string): Promise<PublicNotice | null>;
+  save(notice: PublicNotice): Promise<void>;
+  remove(id: string): Promise<void>;
+}
+
+export interface IExamAttemptRepository {
+  list(editalId?: string): Promise<readonly ExamAttemptRecord[]>;
+  findById(id: string): Promise<ExamAttemptRecord | null>;
+  save(attempt: ExamAttemptRecord): Promise<void>;
 }
 
 export interface GenerationRequest {

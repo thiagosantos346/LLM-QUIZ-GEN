@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { beforeEach, describe, expect, it } from "vitest";
 import {
@@ -36,8 +36,8 @@ describe("seed dataset", () => {
   });
 
   it("filters by board, year, status", async () => {
-    expect(await questions.list({ board: "fgv" })).toHaveLength(3);
-    expect((await questions.list({ year: 2024, status: "approved" })).length).toBe(2);
+    expect(await questions.list({ board: "fgv" })).toHaveLength(5);
+    expect((await questions.list({ year: 2024, status: "approved" })).length).toBe(5);
   });
 });
 

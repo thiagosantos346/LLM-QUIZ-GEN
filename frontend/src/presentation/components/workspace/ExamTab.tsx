@@ -8,6 +8,7 @@ import {
   ExamSessionConfig,
   type AlternativeLetter,
   type FeedbackMode,
+  type PublicNotice,
   type SourceFilter,
   type SyllabusNode,
 } from "@/domain";
@@ -166,7 +167,7 @@ function Runner({
   focusMode: boolean;
   topicTitles: ReadonlyMap<string, string>;
   onToggleFocusMode: () => void;
-  onFinished: () => void;
+  onFinished: (s: ExamSession, r: SessionResult) => void;
   onNewExam: () => void;
   onRestoreWorkspace: () => void;
 }) {
@@ -182,8 +183,9 @@ function Runner({
       const r = session.remainingSeconds();
       setRemaining(r);
       if (r === 0) {
-        setResult(session.finish());
-        onFinished();
+        const res = session.finish();
+        setResult(res);
+        onFinished(session, res);
       }
     }, 1000);
     return () => clearInterval(id);
@@ -216,8 +218,9 @@ function Runner({
   };
 
   const finishNow = () => {
-    setResult(session.finish());
-    onFinished();
+    const res = session.finish();
+    setResult(res);
+    onFinished(session, res);
   };
 
   return (
@@ -380,10 +383,19 @@ export interface ExamTabProps {
   readonly focusMode: boolean;
   readonly onFocusModeChange: (focus: boolean) => void;
   readonly bankRevision: number;
+  readonly notices: readonly PublicNotice[];
+  readonly onAttemptRecorded: () => void;
 }
 
-export function ExamTab({ focusMode, onFocusModeChange, bankRevision }: ExamTabProps) {
-  const { buildExam, exam, syllabus, questions } = useServices();
+export function ExamTab({
+  focusMode,
+  onFocusModeChange,
+  bankRevision,
+  notices,
+  onAttemptRecorded,
+}: ExamTabProps) {
+  const { buildExam, exam, syllabus, questions, recordAttempt } = useServices();
+  const [selectedNoticeId, setSelectedNoticeId] = useState<string>("");
   const [selectionMode, setSelectionMode] = useState<"topics" | "syllabus_text">("topics");
   const [selectedTopics, setSelectedTopics] = useState<readonly string[]>([]);
   const [rawSyllabusText, setRawSyllabusText] = useState("");
@@ -397,24 +409,33 @@ export function ExamTab({ focusMode, onFocusModeChange, bankRevision }: ExamTabP
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
+  const selectedNotice = useMemo(
+    () => notices.find((n) => n.id === selectedNoticeId) ?? null,
+    [notices, selectedNoticeId]
+  );
+
   const loadMeta = useCallback(async () => {
-    const [tree, all, counts] = await Promise.all([
+    const noticeNodes = selectedNotice?.extractedNodes;
+    const [defaultTree, all, counts] = await Promise.all([
       syllabus.getTree(),
       questions.list(),
-      buildExam.topicCounts({
-        sourceFilter,
-        board: board || undefined,
-        year: year ? Number(year) : undefined,
-      }),
+      buildExam.topicCounts(
+        {
+          sourceFilter,
+          board: board || undefined,
+          year: year ? Number(year) : undefined,
+        },
+        noticeNodes
+      ),
     ]);
     return {
-      tree,
+      tree: noticeNodes ?? defaultTree,
       counts,
       boards: [...new Set(all.map((q) => q.board))],
       years: [...new Set(all.map((q) => q.year))].sort((a, b) => b - a),
       rev: bankRevision,
     };
-  }, [syllabus, questions, buildExam, sourceFilter, board, year, bankRevision]);
+  }, [syllabus, questions, buildExam, sourceFilter, board, year, bankRevision, selectedNotice]);
 
   const meta = useAsyncData(loadMeta);
   const topicTitles = useMemo(() => collectTitles(meta.data?.tree ?? []), [meta.data?.tree]);
@@ -433,9 +454,29 @@ export function ExamTab({ focusMode, onFocusModeChange, bankRevision }: ExamTabP
     [questionCount, feedbackMode, sourceFilter, selectionMode, selectedTopics, rawSyllabusText, board, year]
   );
 
-  const loadPreview = useCallback(() => buildExam.preview(config), [buildExam, config]);
+  const loadPreview = useCallback(
+    () => buildExam.preview(config, selectedNotice?.extractedNodes),
+    [buildExam, config, selectedNotice]
+  );
   const preview = useAsyncData(loadPreview);
   const plan: MockExamPlan | undefined = preview.data;
+
+  const handleFinished = useCallback(
+    (s: ExamSession, r: SessionResult) => {
+      onFocusModeChange(false);
+      void recordAttempt
+        .execute({
+          session: s,
+          result: r,
+          editalId: selectedNotice?.id,
+          editalTitle: selectedNotice?.title,
+          board: board || undefined,
+          topicTitles,
+        })
+        .then(onAttemptRecorded);
+    },
+    [onFocusModeChange, recordAttempt, selectedNotice, board, topicTitles, onAttemptRecorded]
+  );
 
   if (session) {
     return (
@@ -444,7 +485,7 @@ export function ExamTab({ focusMode, onFocusModeChange, bankRevision }: ExamTabP
         focusMode={focusMode}
         topicTitles={topicTitles}
         onToggleFocusMode={() => onFocusModeChange(!focusMode)}
-        onFinished={() => onFocusModeChange(false)}
+        onFinished={handleFinished}
         onNewExam={() => {
           setSession(null);
           onFocusModeChange(false);
@@ -464,7 +505,7 @@ export function ExamTab({ focusMode, onFocusModeChange, bankRevision }: ExamTabP
     setError(null);
     setStarting(true);
     try {
-      const built = await buildExam.execute(config);
+      const built = await buildExam.execute(config, selectedNotice?.extractedNodes);
       if (built.questions.length === 0) {
         setError("Nenhuma questão disponível para os critérios escolhidos.");
         return;
@@ -504,7 +545,7 @@ export function ExamTab({ focusMode, onFocusModeChange, bankRevision }: ExamTabP
                 {count}
               </span>
             </label>
-            {node.children.length > 0 && renderTopicNodes(node.children, depth + 1)}
+            {depth === 0 && !selectedNotice && node.children.length > 0 && renderTopicNodes(node.children, depth + 1)}
           </li>
         );
       })}
@@ -525,6 +566,26 @@ export function ExamTab({ focusMode, onFocusModeChange, bankRevision }: ExamTabP
             Disponíveis: {availableCount}
           </span>
         </div>
+
+        <label className="block space-y-1 text-xs font-medium text-slate-600">
+          Vincular ao Edital
+          <select
+            aria-label="Vincular ao Edital"
+            className={fieldCls}
+            value={selectedNoticeId}
+            onChange={(e) => {
+              setSelectedNoticeId(e.target.value);
+              setSelectedTopics([]);
+            }}
+          >
+            <option value="">Nenhum / Estudo Livre</option>
+            {notices.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.title}
+              </option>
+            ))}
+          </select>
+        </label>
 
         <div className="space-y-3">
           <div className="flex gap-2" role="group" aria-label="Modo de seleção de conteúdo">

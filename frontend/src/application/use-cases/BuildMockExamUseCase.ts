@@ -1,7 +1,11 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import {
-  ExamSessionConfig, SyllabusNode, type ExamQuestion, type IQuestionRepository, type ISyllabusRepository,
+  ExamSessionConfig,
+  SyllabusNode,
+  type ExamQuestion,
+  type IQuestionRepository,
+  type ISyllabusRepository,
   type SourceFilter,
 } from "@/domain";
 import { SyllabusTextMatcherService } from "../services/SyllabusTextMatcherService";
@@ -42,30 +46,64 @@ export class BuildMockExamUseCase {
     return all.filter((q) => isAvailable(q, filter.sourceFilter ?? "all"));
   }
 
+  /**
+   * Resolves which topic ids from `tree` a question belongs to:
+   * direct `topicIds` plus lexical matches when using a custom PublicNotice tree.
+   */
+  private resolveQuestionTopics(
+    q: ExamQuestion,
+    tree: readonly SyllabusNode[],
+    useLexicalFallback: boolean
+  ): ReadonlySet<string> {
+    const set = new Set(q.topicIds);
+    if (useLexicalFallback) {
+      const text = `${q.discipline}\n${q.statement.raw}`;
+      for (const id of this.matcher.match(text, tree).matchedTopicIds) {
+        set.add(id);
+      }
+    }
+    return set;
+  }
+
   /** Number of available questions per syllabus node (parents aggregate their descendants, no double counting). */
-  async topicCounts(filter: AvailabilityFilter = {}): Promise<ReadonlyMap<string, number>> {
+  async topicCounts(
+    filter: AvailabilityFilter = {},
+    customTree?: readonly SyllabusNode[]
+  ): Promise<ReadonlyMap<string, number>> {
     const pool = await this.pool(filter);
-    const tree = await this.syllabus.getTree();
+    const tree = customTree ?? (await this.syllabus.getTree());
+    const useLexical = Boolean(customTree);
+    const questionTopics = pool.map((q) => this.resolveQuestionTopics(q, tree, useLexical));
+
     const counts = new Map<string, number>();
     const visit = (node: SyllabusNode) => {
       const ids = new Set(node.collectIds());
-      counts.set(node.id, pool.filter((q) => q.topicIds.some((t) => ids.has(t))).length);
+      counts.set(
+        node.id,
+        questionTopics.filter((topics) => [...topics].some((t) => ids.has(t))).length
+      );
       node.children.forEach(visit);
     };
     tree.forEach(visit);
     return counts;
   }
 
-  async preview(config: ExamSessionConfig): Promise<MockExamPlan> {
+  async preview(
+    config: ExamSessionConfig,
+    customTree?: readonly SyllabusNode[]
+  ): Promise<MockExamPlan> {
     const pool = await this.pool(config);
-    const tree = await this.syllabus.getTree();
+    const tree = customTree ?? (await this.syllabus.getTree());
+    const useLexical = Boolean(customTree);
     let selection: ReadonlySet<string> | null = null;
     let matched: readonly string[] = [];
     let coverage: number | null = null;
     let unmatchedItems: readonly string[] = [];
 
     if (config.usesSyllabusText) {
-      const available = new Set(pool.flatMap((q) => q.topicIds));
+      const available = new Set(
+        pool.flatMap((q) => [...this.resolveQuestionTopics(q, tree, useLexical)])
+      );
       const m = this.matcher.match(config.rawSyllabusText, tree, available);
       matched = m.matchedTopicIds;
       coverage = m.coverage;
@@ -77,14 +115,26 @@ export class BuildMockExamUseCase {
     }
 
     const candidates = selection
-      ? pool.filter((q) => q.topicIds.some((t) => selection.has(t)))
+      ? pool.filter((q) => {
+          const topics = this.resolveQuestionTopics(q, tree, useLexical);
+          return [...topics].some((t) => selection.has(t));
+        })
       : pool;
-    return { questions: candidates, availableCount: candidates.length, matchedTopicIds: matched, coverage, unmatchedItems };
+    return {
+      questions: candidates,
+      availableCount: candidates.length,
+      matchedTopicIds: matched,
+      coverage,
+      unmatchedItems,
+    };
   }
 
   /** Builds the exam: shuffled candidates truncated to min(requested, available). */
-  async execute(config: ExamSessionConfig): Promise<MockExamPlan> {
-    const plan = await this.preview(config);
+  async execute(
+    config: ExamSessionConfig,
+    customTree?: readonly SyllabusNode[]
+  ): Promise<MockExamPlan> {
+    const plan = await this.preview(config, customTree);
     const shuffled = [...plan.questions];
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(this.random() * (i + 1));

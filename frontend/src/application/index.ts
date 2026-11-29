@@ -1,8 +1,13 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 export * from "./services/SyllabusTextMatcherService";
+export * from "./services/SyllabusExtractorService";
 export * from "./use-cases/BuildMockExamUseCase";
 export * from "./use-cases/ApproveGeneratedQuestionUseCase";
+export * from "./use-cases/RegisterPublicNoticeUseCase";
+export * from "./use-cases/ListPublicNoticesUseCase";
+export * from "./use-cases/RecordExamAttemptUseCase";
+export * from "./use-cases/GetPerformanceAnalyticsUseCase";
 export * from "./session/FeedbackStrategy";
 export * from "./use-cases/FilterQuestionsByPyramidUseCase";
 export * from "./use-cases/GenerateStyledQuestionsUseCase";

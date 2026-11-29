@@ -11,18 +11,25 @@ import {
   ExamBoardStyleRegistry,
   FilterQuestionsByPyramidUseCase,
   GenerateStyledQuestionsUseCase,
+  GetPerformanceAnalyticsUseCase,
   ImportExamPdfMockUseCase,
+  ListPublicNoticesUseCase,
   LlmGatewayFactory,
   ManageProviderProfilesUseCase,
   QuestionQualityAuditChain,
+  RecordExamAttemptUseCase,
+  RegisterPublicNoticeUseCase,
   RunMockExamSessionUseCase,
+  SyllabusExtractorService,
 } from "@/application";
 import type { IQuestionRepository, ISyllabusRepository } from "@/domain";
 import {
   FakePdfExtractor,
   FakeQuestionGeneratorGateway,
+  InMemoryExamAttemptRepository,
   InMemoryExamQuestionRepository,
   InMemoryProviderConfigRepository,
+  InMemoryPublicNoticeRepository,
   InMemorySyllabusRepository,
 } from "@/infrastructure";
 
@@ -38,20 +45,29 @@ export interface AppServices {
   readonly importPdf: ImportExamPdfMockUseCase;
   readonly buildExam: BuildMockExamUseCase;
   readonly exam: RunMockExamSessionUseCase;
+  readonly extractor: SyllabusExtractorService;
+  readonly notices: ListPublicNoticesUseCase;
+  readonly registerNotice: RegisterPublicNoticeUseCase;
+  readonly recordAttempt: RecordExamAttemptUseCase;
+  readonly analytics: GetPerformanceAnalyticsUseCase;
 }
 
 /** Composition root: the only place that wires infrastructure into use cases. */
-export function createServices(options: { latencyMs?: number } = {}): AppServices {
+export function createServices(options: { latencyMs?: number; persist?: boolean } = {}): AppServices {
   const latency = options.latencyMs;
+  const persist = options.persist ?? (typeof options.latencyMs === "undefined");
   const questions = new InMemoryExamQuestionRepository(undefined, { latencyMs: latency });
   const syllabus = new InMemorySyllabusRepository(undefined, latency ?? 80);
   const providers = new ManageProviderProfilesUseCase(
     new InMemoryProviderConfigRepository(undefined, { latencyMs: latency })
   );
+  const noticesRepo = new InMemoryPublicNoticeRepository(undefined, { latencyMs: latency, persist });
+  const attemptsRepo = new InMemoryExamAttemptRepository(undefined, { latencyMs: latency, persist });
   const fake = new FakeQuestionGeneratorGateway({ latencyMs: latency });
   const gateway = new ActiveProfileGateway(new LlmGatewayFactory(() => fake), () => providers.getActive());
   const styles = new ExamBoardStyleRegistry();
   const audit = new AuditQuestionQualityUseCase(QuestionQualityAuditChain.default(gateway), questions, gateway);
+  const extractor = new SyllabusExtractorService();
   return {
     questions,
     syllabus,
@@ -64,6 +80,11 @@ export function createServices(options: { latencyMs?: number } = {}): AppService
     importPdf: new ImportExamPdfMockUseCase(new FakePdfExtractor(latency ?? 300), questions),
     buildExam: new BuildMockExamUseCase(questions, syllabus),
     exam: new RunMockExamSessionUseCase(questions, gateway),
+    extractor,
+    notices: new ListPublicNoticesUseCase(noticesRepo),
+    registerNotice: new RegisterPublicNoticeUseCase(noticesRepo, extractor),
+    recordAttempt: new RecordExamAttemptUseCase(attemptsRepo),
+    analytics: new GetPerformanceAnalyticsUseCase(attemptsRepo),
   };
 }
 

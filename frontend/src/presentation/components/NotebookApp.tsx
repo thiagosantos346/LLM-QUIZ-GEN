@@ -10,34 +10,41 @@ import { AppHeader } from "./layout/AppHeader";
 import { ResizablePanel } from "./layout/ResizablePanel";
 import { QualityStudio } from "./quality/QualityStudio";
 import { ProviderSettingsModal } from "./settings/ProviderSettingsModal";
+import { PublicNoticeModal } from "./settings/PublicNoticeModal";
 import { SourcesPanel, type SourceFilters, type UploadedSource } from "./sources/SourcesPanel";
+import { AnalyticsTab } from "./workspace/AnalyticsTab";
 import { ExamTab } from "./workspace/ExamTab";
 import { GeneratorTab } from "./workspace/GeneratorTab";
 import { QuestionExplorer } from "./workspace/QuestionExplorer";
 
-type TabId = "exam" | "explorer" | "generator";
+type TabId = "exam" | "explorer" | "generator" | "analytics";
 const TABS: ReadonlyArray<{ id: TabId; label: string; icon: string }> = [
   { id: "exam", label: "Simulado", icon: "quiz" },
   { id: "explorer", label: "Explorador de Banco", icon: "travel_explore" },
   { id: "generator", label: "Gerador & Emulador de Banca", icon: "auto_awesome" },
+  { id: "analytics", label: "Estatísticas", icon: "analytics" },
 ];
 
 function Notebook({ title }: { title: string }) {
-  const { syllabus, questions, filter, providers, importPdf } = useServices();
+  const { syllabus, questions, filter, providers, importPdf, notices: noticeService } = useServices();
   const [tab, setTab] = useState<TabId>("exam");
   const [focusMode, setFocusMode] = useState(false);
   const [bankRevision, setBankRevision] = useState(0);
+  const [analyticsRevision, setAnalyticsRevision] = useState(0);
   const [topics, setTopics] = useState<readonly string[]>([]);
   const [filters, setFilters] = useState<SourceFilters>({ board: "", year: "", status: "" });
   const [auditId, setAuditId] = useState<string | null>(null);
   const [sources, setSources] = useState<readonly UploadedSource[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [noticesOpen, setNoticesOpen] = useState(false);
   const [layout, setLayout] = useState({ left: 320, right: 360, leftCollapsed: false, rightCollapsed: false });
 
   const loadTree = useCallback(() => syllabus.getTree(), [syllabus]);
   const tree = useAsyncData(loadTree);
   const loadAll = useCallback(() => questions.list(), [questions]);
   const all = useAsyncData(loadAll);
+  const loadNotices = useCallback(() => noticeService.list(), [noticeService]);
+  const notices = useAsyncData(loadNotices);
   const loadProfiles = useCallback(async () => ({
     list: await providers.list(),
     activeId: (await providers.getActive())?.id ?? null,
@@ -93,6 +100,7 @@ function Notebook({ title }: { title: string }) {
           profiles={profiles.data?.list ?? []}
           activeId={profiles.data?.activeId ?? null}
           onSelectProfile={(id) => void providers.setActive(id).then(profiles.reload)}
+          onOpenNotices={() => setNoticesOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
         />
       )}
@@ -120,7 +128,13 @@ function Notebook({ title }: { title: string }) {
           )}
           <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="min-h-0 flex-1 overflow-y-auto p-4">
             {tab === "exam" && (
-              <ExamTab focusMode={focusMode} onFocusModeChange={setFocusMode} bankRevision={bankRevision} />
+              <ExamTab
+                focusMode={focusMode}
+                onFocusModeChange={setFocusMode}
+                bankRevision={bankRevision}
+                notices={notices.data ?? []}
+                onAttemptRecorded={() => setAnalyticsRevision((r) => r + 1)}
+              />
             )}
             {tab === "explorer" && (
               <QuestionExplorer matches={matches.data ?? []} loading={matches.loading} selectedForAudit={auditId}
@@ -128,6 +142,9 @@ function Notebook({ title }: { title: string }) {
             )}
             {tab === "generator" && (
               <GeneratorTab selectedTopicIds={topics} topicTitles={topicTitles} onGenerated={onGenerated} onAudit={setAuditId} />
+            )}
+            {tab === "analytics" && (
+              <AnalyticsTab notices={notices.data ?? []} revision={analyticsRevision} />
             )}
           </div>
         </section>
@@ -141,6 +158,9 @@ function Notebook({ title }: { title: string }) {
         )}
       </main>
 
+      {noticesOpen && (
+        <PublicNoticeModal notices={notices.data ?? []} onChanged={notices.reload} onClose={() => setNoticesOpen(false)} />
+      )}
       {settingsOpen && (
         <ProviderSettingsModal profiles={profiles.data?.list ?? []} activeId={profiles.data?.activeId ?? null}
           onChanged={profiles.reload} onClose={() => setSettingsOpen(false)} />

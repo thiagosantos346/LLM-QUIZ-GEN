@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import {
   AlternativeSet, ExamQuestion, LlmProviderProfile, SyllabusNode,
@@ -162,6 +162,73 @@ export const seedQuestions = (): ExamQuestion[] => [
     ]),
     answer: "B",
   }),
+  // Questões TI (TCE-GO Cargo B02)
+  ExamQuestion.create({
+    id: "ti-agentic-mcp-1", board: "FGV", year: 2025, organ: "TCE-GO", role: "Técnico de Controle Externo - TI",
+    discipline: "Engenharia de Software Assistida por Inteligência Artificial e Sistemas Agentivos",
+    topicIds: ["tce-ti-engenharia-de-software-assistida-por-inteligen"], status: "approved",
+    statement:
+      "Em sistemas agentivos de desenvolvimento, o **Model Context Protocol (MCP)** tem como finalidade principal:",
+    alternatives: alts([
+      "substituir o protocolo HTTP/3 na comunicação entre navegadores e bancos relacionais.",
+      "padronizar a interoperabilidade entre agentes de IA e fontes de contexto ou ferramentas externas.",
+      "compilar código TypeScript diretamente em instruções nativas de GPU.",
+      "eliminar a necessidade de validação humana e testes automatizados em pipelines CI/CD.",
+      "criptografar chaves privadas em repositórios Git públicos.",
+    ]),
+    answer: "B",
+    explanation: "O MCP padroniza como modelos e agentes se conectam a servidores de ferramentas, recursos e prompts.",
+  }),
+  ExamQuestion.create({
+    id: "ti-gov-cobit-1", board: "FCC", year: 2024, organ: "TCE-GO", role: "Técnico de Controle Externo - TI",
+    discipline: "Governança de Tecnologia da Informação",
+    topicIds: ["tce-ti-governanca-de-tecnologia-da-informacao"], status: "approved",
+    statement:
+      "Considerando o COBIT 2019 e a Lei nº 14.133/2021 aplicada às contratações de TIC no setor público, é correto afirmar que:",
+    alternatives: alts([
+      "o COBIT 2019 possui força de lei federal e dispensa o Estudo Técnico Preliminar.",
+      "a governança de TI busca alinhar decisões de tecnologia aos objetivos institucionais e gerenciar riscos.",
+      "a contratação de software sob encomenda é sempre inexigível de licitação.",
+      "o PDTI substitui integralmente o termo de referência na fase externa da licitação.",
+      "a ITIL v4 proíbe o uso de metodologias ágeis na entrega de serviços.",
+    ]),
+    answer: "B",
+    explanation: "Governança de TI (COBIT 2019 / ISO 38500) orienta o alinhamento estratégico e a gestão de riscos; a Lei 14.133 exige planejamento formal.",
+  }),
+  ExamQuestion.create({
+    id: "ti-sec-owasp-1", board: "CEBRASPE", year: 2025, organ: "TCE-GO", role: "Técnico de Controle Externo - TI",
+    discipline: "Segurança da Informação",
+    topicIds: ["tce-ti-seguranca-da-informacao", "tce-ti-legislacao-aplicada-a-tecnologia-da-informacao"], status: "approved",
+    statement:
+      "A aplicação dos princípios de privacy by design e minimização de dados, previstos na LGPD (Lei nº 13.709/2018), contribui para reduzir a superfície de exposição em incidentes de segurança contemplados no OWASP Top 10.",
+    alternatives: alts(["Certo", "Errado"]), answer: "A",
+    explanation: "Coletar apenas os dados estritamente necessários desde a concepção reduz o impacto de vazamentos e falhas de controle de acesso.",
+  }),
+  ExamQuestion.create({
+    id: "ti-db-postgres-1", board: "FGV", year: 2024, organ: "TCE-GO", role: "Técnico de Controle Externo - TI",
+    discipline: "Banco de Dados",
+    topicIds: ["tce-ti-banco-de-dados"], status: "approved",
+    statement:
+      "No PostgreSQL, a propriedade **ACID** que garante que os efeitos de uma transação confirmada (`COMMIT`) permaneçam salvos mesmo após falha de energia é a:",
+    alternatives: alts(["Atomicidade.", "Consistência.", "Durabilidade.", "Isolamento.", "Normalização."]),
+    answer: "C",
+    explanation: "Durabilidade assegura a persistência permanente após o commit (via WAL no PostgreSQL).",
+  }),
+  ExamQuestion.create({
+    id: "ti-devops-k8s-1", board: "Instituto Verbena", year: 2024, organ: "TCE-GO", role: "Técnico de Controle Externo - TI",
+    discipline: "DevOps, Plataforma de Desenvolvimento e Engenharia de Entrega",
+    topicIds: ["tce-ti-devops-plataforma-de-desenvolvimento-e-engenh"], status: "approved",
+    statement:
+      "Em observabilidade de aplicações em containers Kubernetes, os três pilares clássicos de telemetria são:",
+    alternatives: alts([
+      "branches, tags e commits.",
+      "métricas, logs e traces.",
+      "containers, imagens e volumes.",
+      "triggers, views e procedures.",
+    ]),
+    answer: "B",
+    explanation: "Métricas, logs e traces formam a base da observabilidade moderna.",
+  }),
 ];
 
 export const SEED_JUSTIFICATIONS: Readonly<Record<string, readonly DistractorJustification[]>> = {
@@ -188,6 +255,18 @@ export const SEED_JUSTIFICATIONS: Readonly<Record<string, readonly DistractorJus
     { letter: "C", cognitiveError: "Subordinação equivocada", rationale: "Confunde auxílio ao Legislativo com subordinação ao Executivo." },
     { letter: "D", cognitiveError: "Redução de competência", rationale: "Ignora decisões com eficácia de título executivo." },
     { letter: "E", cognitiveError: "Absolutização", rationale: "Esquece a fiscalização de recursos federais repassados." },
+  ],
+  "ti-db-postgres-1": [
+    { letter: "A", cognitiveError: "Confusão entre conceitos correlatos", rationale: "Atomicidade trata de tudo-ou-nada, não de persistência pós-falha." },
+    { letter: "B", cognitiveError: "Confusão entre conceitos correlatos", rationale: "Consistência preserva invariantes do banco, não durabilidade física." },
+    { letter: "D", cognitiveError: "Confusão entre conceitos correlatos", rationale: "Isolamento controla concorrência entre transações." },
+    { letter: "E", cognitiveError: "Extrapolação de escopo", rationale: "Normalização é técnica de modelagem, não propriedade ACID." },
+  ],
+  "ti-gov-cobit-1": [
+    { letter: "A", cognitiveError: "Extrapolação de escopo", rationale: "COBIT é framework de boas práticas, não norma legal vinculante." },
+    { letter: "C", cognitiveError: "Inversão de exceção legal", rationale: "A regra na Lei 14.133/2021 é licitar, não inexigibilidade." },
+    { letter: "D", cognitiveError: "Inversão de exceção legal", rationale: "O PDTI é instrumento de planejamento estratégico, não substitui o TR." },
+    { letter: "E", cognitiveError: "Absolutização", rationale: "A ITIL v4 integra-se com abordagens ágeis e DevOps." },
   ],
 };
 
