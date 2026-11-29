@@ -4,9 +4,8 @@ import React from "react";
 import { render, screen } from "@testing-library/react";
 import { defineFeature, loadFeature } from "jest-cucumber";
 import { expect } from "vitest";
-import { RegisterQuestionUseCase } from "@/application";
-import type { Question } from "@/domain";
-import { InMemoryQuestionRepository } from "@/infrastructure";
+import { AlternativeSet, ExamQuestion } from "@/domain";
+import { InMemoryExamQuestionRepository } from "@/infrastructure";
 import { BootstrapBanner } from "@/presentation";
 
 const feature = loadFeature("./tests/bdd/bootstrap.feature");
@@ -17,38 +16,39 @@ defineFeature(feature, (test) => {
     when,
     then,
   }) => {
-    let repository: InMemoryQuestionRepository;
-    let useCase: RegisterQuestionUseCase;
+    let repository: InMemoryExamQuestionRepository;
     let registeredId: string;
 
     given(
       "que o repositório em memória e o caso de uso de registro estão configurados",
       () => {
-        repository = new InMemoryQuestionRepository();
-        useCase = new RegisterQuestionUseCase(repository);
+        repository = new InMemoryExamQuestionRepository([], { latencyMs: 0 });
       }
     );
 
     when(
       /^registro uma questão válida para o certame "([^"]*)" e renderizo o banner inicial$/,
       async (examTarget: string) => {
-        const question: Question = {
+        const question = ExamQuestion.create({
           id: "q-bdd-1",
-          examTarget,
-          boardName: "Cebraspe",
+          organ: examTarget,
+          role: "Auditor",
+          board: "Cebraspe",
+          year: 2024,
           discipline: "Direito Administrativo",
-          topic: "Atos Administrativos",
-          format: "true_false",
+          topicIds: ["da-atos"],
           statement: "O ato administrativo goza de presunção relativa de legitimidade.",
-          alternatives: [
-            { id: "c", label: "Certo", text: "Certo", isCorrect: true },
-            { id: "e", label: "Errado", text: "Errado", isCorrect: false },
-          ],
-          rationale: "Presunção juris tantum conforme doutrina majoritária.",
-        };
+          alternatives: AlternativeSet.create([
+            { letter: "A", text: "Certo" },
+            { letter: "B", text: "Errado" },
+          ]),
+          answer: "A",
+          status: "extracted",
+          explanation: "Presunção juris tantum conforme doutrina majoritária.",
+        });
 
-        const saved = await useCase.execute(question);
-        registeredId = saved.id;
+        await repository.save(question);
+        registeredId = question.id;
         render(React.createElement(BootstrapBanner, { examTarget }));
       }
     );
@@ -58,7 +58,7 @@ defineFeature(feature, (test) => {
       async (examTarget: string) => {
         const persisted = await repository.findById(registeredId);
         expect(persisted).not.toBeNull();
-        expect(persisted?.examTarget).toBe(examTarget);
+        expect(persisted?.organ).toBe(examTarget);
         expect(screen.getByText(examTarget)).toBeInTheDocument();
       }
     );

@@ -1,8 +1,8 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { describe, expect, it } from "vitest";
 import {
-  AlternativeSet, ExamQuestion, LatexContent, LlmProviderProfile, SyllabusNode,
+  AlternativeSet, ExamQuestion, ExamSessionConfig, LatexContent, LlmProviderProfile, SyllabusNode,
   type AlternativeLetter,
 } from "@/domain";
 
@@ -33,9 +33,31 @@ describe("LatexContent", () => {
     expect(c.segments().map((s) => s.kind)).toEqual(["text", "inline", "text", "block", "text"]);
     expect(c.hasFormula).toBe(true);
   });
-  it("rejects unbalanced delimiters but allows escaped dollars", () => {
+  it("rejects unbalanced delimiters but allows escaped dollars and Brazilian currency R$", () => {
     expect(() => LatexContent.create("custa $5")).toThrow();
     expect(() => LatexContent.create("custa \\$5")).not.toThrow();
+    const brl = LatexContent.create("Um salário de R$ 1.500,00 com reajuste de $i = 10\\%$ resulta em R$1.650,00.");
+    expect(brl.hasFormula).toBe(true);
+    expect(brl.segments()).toEqual([
+      { kind: "text", value: "Um salário de R$ 1.500,00 com reajuste de " },
+      { kind: "inline", value: "i = 10\\%" },
+      { kind: "text", value: " resulta em R$1.650,00." },
+    ]);
+  });
+});
+
+describe("ExamSessionConfig", () => {
+  it("validates count and feedbackMode and prioritizes pasted syllabus text", () => {
+    expect(() => ExamSessionConfig.create({ questionCount: 0, feedbackMode: "immediate" })).toThrow(/positive integer/);
+    const cfg = ExamSessionConfig.create({
+      questionCount: 5,
+      feedbackMode: "end_of_exam",
+      selectedTopicIds: ["da-atos", "da-atos"],
+      rawSyllabusText: "  Atos Administrativos  ",
+    });
+    expect(cfg.selectedTopicIds).toEqual(["da-atos"]);
+    expect(cfg.usesSyllabusText).toBe(true);
+    expect(cfg.with({ rawSyllabusText: "" }).usesSyllabusText).toBe(false);
   });
 });
 

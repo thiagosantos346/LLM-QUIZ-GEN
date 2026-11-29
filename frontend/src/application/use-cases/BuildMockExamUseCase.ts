@@ -1,0 +1,95 @@
+﻿// SPDX-License-Identifier: AGPL-3.0-only
+
+import {
+  ExamSessionConfig, SyllabusNode, type ExamQuestion, type IQuestionRepository, type ISyllabusRepository,
+  type SourceFilter,
+} from "@/domain";
+import { SyllabusTextMatcherService } from "../services/SyllabusTextMatcherService";
+
+export interface MockExamPlan {
+  readonly questions: readonly ExamQuestion[];
+  /** Questions matching the config before applying the requested count. */
+  readonly availableCount: number;
+  readonly matchedTopicIds: readonly string[];
+  /** Only for syllabus-text mode. */
+  readonly coverage: number | null;
+  readonly unmatchedItems: readonly string[];
+}
+
+export interface AvailabilityFilter {
+  readonly sourceFilter?: SourceFilter;
+  readonly board?: string;
+  readonly year?: number;
+}
+
+/** A question is usable in an exam if it is a real one (not rejected) or a generated one approved by the audit. */
+const isAvailable = (q: ExamQuestion, source: SourceFilter): boolean => {
+  const usable = q.origin === "real" ? q.status !== "rejected" : q.status === "approved";
+  if (!usable) return false;
+  return source === "all" || (source === "real_only" ? q.origin === "real" : q.origin === "generated");
+};
+
+export class BuildMockExamUseCase {
+  constructor(
+    private readonly questions: IQuestionRepository,
+    private readonly syllabus: ISyllabusRepository,
+    private readonly matcher: SyllabusTextMatcherService = new SyllabusTextMatcherService(),
+    private readonly random: () => number = Math.random
+  ) {}
+
+  private async pool(filter: AvailabilityFilter): Promise<readonly ExamQuestion[]> {
+    const all = await this.questions.list({ board: filter.board, year: filter.year });
+    return all.filter((q) => isAvailable(q, filter.sourceFilter ?? "all"));
+  }
+
+  /** Number of available questions per syllabus node (parents aggregate their descendants, no double counting). */
+  async topicCounts(filter: AvailabilityFilter = {}): Promise<ReadonlyMap<string, number>> {
+    const pool = await this.pool(filter);
+    const tree = await this.syllabus.getTree();
+    const counts = new Map<string, number>();
+    const visit = (node: SyllabusNode) => {
+      const ids = new Set(node.collectIds());
+      counts.set(node.id, pool.filter((q) => q.topicIds.some((t) => ids.has(t))).length);
+      node.children.forEach(visit);
+    };
+    tree.forEach(visit);
+    return counts;
+  }
+
+  async preview(config: ExamSessionConfig): Promise<MockExamPlan> {
+    const pool = await this.pool(config);
+    const tree = await this.syllabus.getTree();
+    let selection: ReadonlySet<string> | null = null;
+    let matched: readonly string[] = [];
+    let coverage: number | null = null;
+    let unmatchedItems: readonly string[] = [];
+
+    if (config.usesSyllabusText) {
+      const available = new Set(pool.flatMap((q) => q.topicIds));
+      const m = this.matcher.match(config.rawSyllabusText, tree, available);
+      matched = m.matchedTopicIds;
+      coverage = m.coverage;
+      unmatchedItems = m.unmatchedItems;
+      selection = SyllabusNode.expandSelection(tree, matched);
+    } else if (config.selectedTopicIds.length > 0) {
+      matched = config.selectedTopicIds;
+      selection = SyllabusNode.expandSelection(tree, matched);
+    }
+
+    const candidates = selection
+      ? pool.filter((q) => q.topicIds.some((t) => selection.has(t)))
+      : pool;
+    return { questions: candidates, availableCount: candidates.length, matchedTopicIds: matched, coverage, unmatchedItems };
+  }
+
+  /** Builds the exam: shuffled candidates truncated to min(requested, available). */
+  async execute(config: ExamSessionConfig): Promise<MockExamPlan> {
+    const plan = await this.preview(config);
+    const shuffled = [...plan.questions];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(this.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+    }
+    return { ...plan, questions: shuffled.slice(0, config.questionCount) };
+  }
+}

@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 "use client";
 
@@ -12,15 +12,13 @@ export interface QuestionExplorerProps {
   readonly matches: readonly QuestionMatch[];
   readonly loading: boolean;
   readonly selectedForAudit: string | null;
-  readonly checkedIds: readonly string[];
   readonly onAudit: (id: string) => void;
-  readonly onToggleChecked: (id: string) => void;
 }
 
-function Card({ m, ...p }: { m: QuestionMatch } & Omit<QuestionExplorerProps, "matches" | "loading">) {
+function Card({ m, selectedForAudit, onAudit }: { m: QuestionMatch } & Pick<QuestionExplorerProps, "selectedForAudit" | "onAudit">) {
   const [reveal, setReveal] = useState(false);
   const q = m.question;
-  const active = p.selectedForAudit === q.id;
+  const active = selectedForAudit === q.id;
   return (
     <article aria-label={`Questão ${q.id}`} className={`space-y-3 rounded-3xl bg-white p-5 shadow-sm ring-1 ${active ? "ring-2 ring-indigo-400" : "ring-slate-200"}`}>
       <header className="flex flex-wrap items-center gap-2 text-xs">
@@ -45,15 +43,10 @@ function Card({ m, ...p }: { m: QuestionMatch } & Omit<QuestionExplorerProps, "m
           className="rounded-full px-3 py-1.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50">
           {reveal ? "Ocultar gabarito" : "Mostrar gabarito"}
         </button>
-        <button type="button" onClick={() => p.onAudit(q.id)} aria-label={`Auditar questão ${q.id}`}
+        <button type="button" onClick={() => onAudit(q.id)} aria-label={`Auditar questão ${q.id}`}
           className="flex items-center gap-1 rounded-full bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700">
           <MaterialIcon name="fact_check" className="text-base" /> Auditar
         </button>
-        <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600">
-          <input type="checkbox" className="accent-indigo-600" checked={p.checkedIds.includes(q.id)}
-            onChange={() => p.onToggleChecked(q.id)} aria-label={`Incluir ${q.id} no simulado`} />
-          Incluir no simulado
-        </label>
       </footer>
     </article>
   );

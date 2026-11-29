@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 "use client";
 
@@ -15,7 +15,7 @@ export interface QualityStudioProps {
 }
 
 export function QualityStudio({ questionId, onQuestionUpdated }: QualityStudioProps) {
-  const { audit, questions } = useServices();
+  const { audit, approve, questions } = useServices();
   const load = useCallback(async () => {
     if (!questionId) return null;
     const question = await questions.findById(questionId);
@@ -34,12 +34,24 @@ export function QualityStudio({ questionId, onQuestionUpdated }: QualityStudioPr
   const metrics = question.alternatives.lengthMetrics();
   const weak = a.weakDistractors();
   const canRegenerate = weak.length > 0 || a.lengthBiasDetected;
+  const canApprove = question.origin === "generated" && question.status !== "approved" && a.approved;
 
   const regenerate = async () => {
     setBusy(true);
     try {
       const out = await audit.regenerateWeakDistractors(question.id);
       onQuestionUpdated(out.question);
+      reload();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const approveToBank = async () => {
+    setBusy(true);
+    try {
+      const updated = await approve.execute(question.id);
+      onQuestionUpdated(updated);
       reload();
     } finally {
       setBusy(false);
@@ -114,10 +126,18 @@ export function QualityStudio({ questionId, onQuestionUpdated }: QualityStudioPr
         </ul>
       </section>
 
-      <button type="button" onClick={() => void regenerate()} disabled={!canRegenerate || busy}
-        className="flex w-full items-center justify-center gap-2 rounded-full bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
-        <MaterialIcon name="autorenew" /> {busy ? "Regenerando…" : "Regenerar distratores fracos"}
-      </button>
+      <div className="space-y-2">
+        <button type="button" onClick={() => void regenerate()} disabled={!canRegenerate || busy}
+          className="flex w-full items-center justify-center gap-2 rounded-full bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+          <MaterialIcon name="autorenew" /> {busy ? "Regenerando…" : "Regenerar distratores fracos"}
+        </button>
+        {canApprove && (
+          <button type="button" onClick={() => void approveToBank()} disabled={busy}
+            className="flex w-full items-center justify-center gap-2 rounded-full bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+            <MaterialIcon name="check_circle" /> Aprovar para o Banco de Simulados
+          </button>
+        )}
+      </div>
     </div>
   );
 }

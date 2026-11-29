@@ -1,17 +1,29 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 "use client";
 
 import { createContext, useContext, type ReactNode } from "react";
 import {
-  ActiveProfileGateway, AuditQuestionQualityUseCase, ExamBoardStyleRegistry, FilterQuestionsByPyramidUseCase,
-  GenerateStyledQuestionsUseCase, ImportExamPdfMockUseCase, LlmGatewayFactory, ManageProviderProfilesUseCase,
-  QuestionQualityAuditChain, RunMockExamSessionUseCase,
+  ActiveProfileGateway,
+  ApproveGeneratedQuestionUseCase,
+  AuditQuestionQualityUseCase,
+  BuildMockExamUseCase,
+  ExamBoardStyleRegistry,
+  FilterQuestionsByPyramidUseCase,
+  GenerateStyledQuestionsUseCase,
+  ImportExamPdfMockUseCase,
+  LlmGatewayFactory,
+  ManageProviderProfilesUseCase,
+  QuestionQualityAuditChain,
+  RunMockExamSessionUseCase,
 } from "@/application";
 import type { IQuestionRepository, ISyllabusRepository } from "@/domain";
 import {
-  FakePdfExtractor, FakeQuestionGeneratorGateway, InMemoryExamQuestionRepository,
-  InMemoryProviderConfigRepository, InMemorySyllabusRepository,
+  FakePdfExtractor,
+  FakeQuestionGeneratorGateway,
+  InMemoryExamQuestionRepository,
+  InMemoryProviderConfigRepository,
+  InMemorySyllabusRepository,
 } from "@/infrastructure";
 
 export interface AppServices {
@@ -22,7 +34,9 @@ export interface AppServices {
   readonly filter: FilterQuestionsByPyramidUseCase;
   readonly generate: GenerateStyledQuestionsUseCase;
   readonly audit: AuditQuestionQualityUseCase;
+  readonly approve: ApproveGeneratedQuestionUseCase;
   readonly importPdf: ImportExamPdfMockUseCase;
+  readonly buildExam: BuildMockExamUseCase;
   readonly exam: RunMockExamSessionUseCase;
 }
 
@@ -37,12 +51,18 @@ export function createServices(options: { latencyMs?: number } = {}): AppService
   const fake = new FakeQuestionGeneratorGateway({ latencyMs: latency });
   const gateway = new ActiveProfileGateway(new LlmGatewayFactory(() => fake), () => providers.getActive());
   const styles = new ExamBoardStyleRegistry();
+  const audit = new AuditQuestionQualityUseCase(QuestionQualityAuditChain.default(gateway), questions, gateway);
   return {
-    questions, syllabus, styles, providers,
+    questions,
+    syllabus,
+    styles,
+    providers,
     filter: new FilterQuestionsByPyramidUseCase(questions, syllabus),
     generate: new GenerateStyledQuestionsUseCase(gateway, questions, syllabus, styles),
-    audit: new AuditQuestionQualityUseCase(QuestionQualityAuditChain.default(gateway), questions, gateway),
+    audit,
+    approve: new ApproveGeneratedQuestionUseCase(audit, questions),
     importPdf: new ImportExamPdfMockUseCase(new FakePdfExtractor(latency ?? 300), questions),
+    buildExam: new BuildMockExamUseCase(questions, syllabus),
     exam: new RunMockExamSessionUseCase(questions, gateway),
   };
 }

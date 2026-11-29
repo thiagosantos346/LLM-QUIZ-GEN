@@ -43,7 +43,7 @@ describe("SyllabusTree", () => {
 });
 
 describe("NotebookApp layout", () => {
-  it("renders header, three panels and the question bank", async () => {
+  it("renders header, three panels and opens on the Simulado lobby by default", async () => {
     app();
     expect(screen.getByRole("heading", { level: 1, name: /Concurso Base: TCE-GO/ })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Perfil LLM ativo" })).toBeInTheDocument();
@@ -51,7 +51,8 @@ describe("NotebookApp layout", () => {
     expect(screen.getByRole("region", { name: "Fontes" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Workspace" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Quality Studio" })).toBeInTheDocument();
-    expect(await screen.findByRole("article", { name: "Questão fcc-2023-rl-1" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Simulado/ })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("region", { name: "Configurador de Simulado" })).toBeInTheDocument();
     expect(screen.getAllByRole("tab")).toHaveLength(3);
   });
 
@@ -108,9 +109,10 @@ describe("Provider settings modal", () => {
 });
 
 describe("Quality Studio", () => {
-  it("shows length alert, blind solver failure and regenerates weak distractors", async () => {
+  it("shows length alert, blind solver failure, regenerates weak distractors and approves to bank", async () => {
     const user = userEvent.setup();
     app();
+    await user.click(screen.getByRole("tab", { name: /Explorador/ }));
     await user.click(await screen.findByRole("button", { name: "Auditar questão gen-seed-2" }));
     const studio = screen.getByRole("region", { name: "Quality Studio" });
     expect(await within(studio).findByText("Item reprovado")).toBeInTheDocument();
@@ -121,5 +123,8 @@ describe("Quality Studio", () => {
     await user.click(within(studio).getByRole("button", { name: /Regenerar distratores fracos/ }));
     expect(await within(studio).findByText("Item aprovado")).toBeInTheDocument();
     expect(within(studio).getByTestId("blind-solver-status")).toHaveTextContent("Passou");
+
+    await user.click(within(studio).getByRole("button", { name: /Aprovar para o Banco de Simulados/ }));
+    expect(within(studio).queryByRole("button", { name: /Aprovar para o Banco de Simulados/ })).not.toBeInTheDocument();
   });
 });

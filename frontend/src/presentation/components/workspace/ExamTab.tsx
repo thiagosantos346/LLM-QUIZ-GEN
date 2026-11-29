@@ -1,77 +1,294 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 "use client";
 
-import { useEffect, useState } from "react";
-import type { ExamSession, SessionResult } from "@/application";
-import type { AlternativeLetter } from "@/domain";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ExamSession, MockExamPlan, SessionItemResult, SessionResult } from "@/application";
+import {
+  ExamSessionConfig,
+  type AlternativeLetter,
+  type FeedbackMode,
+  type SourceFilter,
+  type SyllabusNode,
+} from "@/domain";
 import { useServices } from "../../composition/services";
+import { useAsyncData } from "../../hooks/useAsyncData";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { RichContent } from "../shared/RichContent";
 
 const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+const fieldCls = "w-full rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:outline-none focus:ring-indigo-400";
 
-function Runner({ session, onExit }: { session: ExamSession; onExit: () => void }) {
+function collectTitles(nodes: readonly SyllabusNode[]): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  const visit = (n: SyllabusNode) => {
+    map.set(n.id, n.title);
+    n.children.forEach(visit);
+  };
+  nodes.forEach(visit);
+  return map;
+}
+
+function FeedbackCard({ item }: { item: SessionItemResult }) {
+  return (
+    <div
+      role="status"
+      aria-label="Feedback da questão"
+      className={`space-y-2 rounded-2xl p-4 text-sm ring-1 ${
+        item.isCorrect ? "bg-emerald-50 text-emerald-950 ring-emerald-200" : "bg-red-50 text-red-950 ring-red-200"
+      }`}
+    >
+      <p className="font-display font-bold">
+        {item.isCorrect ? "Você acertou!" : "Você errou."} Gabarito: {item.correct}
+      </p>
+      {item.explanation && (
+        <div>
+          <b>Comentário: </b>
+          <RichContent text={item.explanation} className="inline" />
+        </div>
+      )}
+      {item.diagnosis && (
+        <div role="note" className="rounded-xl bg-white p-3 text-sm ring-1 ring-red-200">
+          <b>Diagnóstico do erro ({item.diagnosis.letter}): </b>
+          {item.diagnosis.cognitiveError}.{" "}
+          <RichContent text={item.diagnosis.rationale} className="inline" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ExamReport({
+  session,
+  result,
+  topicTitles,
+  onNewExam,
+  onRestoreWorkspace,
+}: {
+  session: ExamSession;
+  result: SessionResult;
+  topicTitles: ReadonlyMap<string, string>;
+  onNewExam: () => void;
+  onRestoreWorkspace: () => void;
+}) {
+  return (
+    <section aria-label="Resultado do simulado" className="space-y-5">
+      <div className="rounded-3xl bg-indigo-600 p-6 text-white">
+        <p className="text-sm opacity-80">Desempenho Geral</p>
+        <p className="font-display text-4xl font-bold" data-testid="exam-score">
+          {result.score}/{result.total}
+        </p>
+      </div>
+
+      {result.topicStats.length > 0 && (
+        <section aria-label="Desempenho por tópico" className="space-y-2 rounded-3xl bg-white p-5 ring-1 ring-slate-200">
+          <h3 className="font-display text-sm font-bold text-slate-800">Desempenho por Tópico</h3>
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {result.topicStats.map((t) => {
+              const pct = Math.round((t.correct / t.total) * 100);
+              return (
+                <li key={t.topicId} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs">
+                  <span className="font-medium text-slate-700">{topicTitles.get(t.topicId) ?? t.topicId}</span>
+                  <span className="font-mono font-semibold text-indigo-700">
+                    {t.correct}/{t.total} ({pct}%)
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {session.questions.map((q, i) => {
+        const item = result.items[i]!;
+        return (
+          <article
+            key={q.id}
+            aria-label={`Gabarito comentado ${q.id}`}
+            className={`space-y-2 rounded-3xl p-5 ring-1 ${
+              item.isCorrect ? "bg-emerald-50 ring-emerald-200" : "bg-red-50 ring-red-200"
+            }`}
+          >
+            <h3 className="font-display text-sm font-bold">
+              Questão {i + 1} · {item.isCorrect ? "Acertou" : item.chosen ? "Errou" : "Em branco"}
+            </h3>
+            <RichContent text={q.statement.raw} className="text-sm" />
+            <p className="text-sm">
+              Sua resposta: <b>{item.chosen ?? "—"}</b> · Gabarito: <b>{item.correct}</b>
+            </p>
+            {item.explanation && (
+              <div className="text-sm">
+                <b>Comentário: </b>
+                <RichContent text={item.explanation} className="inline" />
+              </div>
+            )}
+            {item.diagnosis && (
+              <div role="note" className="rounded-2xl bg-white p-3 text-sm ring-1 ring-red-200">
+                <b>Diagnóstico do erro ({item.diagnosis.letter}): </b>
+                {item.diagnosis.cognitiveError}.{" "}
+                <RichContent text={item.diagnosis.rationale} className="inline" />
+              </div>
+            )}
+          </article>
+        );
+      })}
+
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={onNewExam}
+          className="rounded-full bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+        >
+          Novo simulado
+        </button>
+        <button
+          type="button"
+          onClick={onRestoreWorkspace}
+          className="rounded-full px-5 py-2 text-sm font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50"
+        >
+          Restaurar Workspace
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function Runner({
+  session,
+  focusMode,
+  topicTitles,
+  onToggleFocusMode,
+  onFinished,
+  onNewExam,
+  onRestoreWorkspace,
+}: {
+  session: ExamSession;
+  focusMode: boolean;
+  topicTitles: ReadonlyMap<string, string>;
+  onToggleFocusMode: () => void;
+  onFinished: () => void;
+  onNewExam: () => void;
+  onRestoreWorkspace: () => void;
+}) {
   const [index, setIndex] = useState(0);
   const [, setTick] = useState(0);
   const [result, setResult] = useState<SessionResult | null>(null);
   const [remaining, setRemaining] = useState(session.remainingSeconds());
+  const [paused, setPaused] = useState(session.isPaused);
 
   useEffect(() => {
-    if (result) return;
+    if (result || paused) return;
     const id = setInterval(() => {
       const r = session.remainingSeconds();
       setRemaining(r);
-      if (r === 0) setResult(session.finish());
+      if (r === 0) {
+        setResult(session.finish());
+        onFinished();
+      }
     }, 1000);
     return () => clearInterval(id);
-  }, [session, result]);
+  }, [session, result, paused, onFinished]);
 
   const rerender = () => setTick((t) => t + 1);
 
   if (result) {
     return (
-      <section aria-label="Resultado do simulado" className="space-y-4">
-        <div className="rounded-3xl bg-indigo-600 p-6 text-white">
-          <p className="text-sm opacity-80">Resultado</p>
-          <p className="font-display text-4xl font-bold" data-testid="exam-score">{result.score}/{result.total}</p>
-        </div>
-        {session.questions.map((q, i) => {
-          const item = result.items[i]!;
-          return (
-            <article key={q.id} aria-label={`Gabarito comentado ${q.id}`}
-              className={`space-y-2 rounded-3xl p-5 ring-1 ${item.isCorrect ? "bg-emerald-50 ring-emerald-200" : "bg-red-50 ring-red-200"}`}>
-              <h3 className="font-display text-sm font-bold">Questão {i + 1} · {item.isCorrect ? "Acertou" : item.chosen ? "Errou" : "Em branco"}</h3>
-              <RichContent text={q.statement.raw} className="text-sm" />
-              <p className="text-sm">Sua resposta: <b>{item.chosen ?? "—"}</b> · Gabarito: <b>{item.correct}</b></p>
-              {item.explanation && <div className="text-sm"><b>Comentário: </b><RichContent text={item.explanation} className="inline" /></div>}
-              {item.diagnosis && (
-                <div role="note" className="rounded-2xl bg-white p-3 text-sm ring-1 ring-red-200">
-                  <b>Diagnóstico do erro ({item.diagnosis.letter}): </b>{item.diagnosis.cognitiveError}.{" "}
-                  <RichContent text={item.diagnosis.rationale} className="inline" />
-                </div>
-              )}
-            </article>
-          );
-        })}
-        <button type="button" onClick={onExit} className="rounded-full px-4 py-2 text-sm font-medium ring-1 ring-slate-300 hover:bg-slate-50">Novo simulado</button>
-      </section>
+      <ExamReport
+        session={session}
+        result={result}
+        topicTitles={topicTitles}
+        onNewExam={onNewExam}
+        onRestoreWorkspace={onRestoreWorkspace}
+      />
     );
   }
 
   const q = session.questions[index]!;
   const chosen = session.answerOf(q.id);
   const struck = session.struckOf(q.id);
+  const confirmed = session.isConfirmed(q.id);
+  const feedback = session.getFeedback(q.id);
+
+  const togglePause = () => {
+    if (session.isPaused) session.resume();
+    else session.pause();
+    setPaused(session.isPaused);
+  };
+
+  const finishNow = () => {
+    setResult(session.finish());
+    onFinished();
+  };
+
   return (
-    <section aria-label="Simulado em andamento" className="space-y-4">
-      <div className="flex items-center justify-between rounded-2xl bg-white px-4 py-3 ring-1 ring-slate-200">
-        <span className="text-sm text-slate-600">Questão {index + 1} de {session.questions.length}</span>
-        <span role="timer" aria-label="Tempo restante" className="flex items-center gap-1 font-mono text-lg font-semibold text-indigo-700">
-          <MaterialIcon name="timer" /> {fmt(remaining)}
+    <section aria-label="Simulado em andamento" className="mx-auto max-w-4xl space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white px-4 py-3 ring-1 ring-slate-200">
+        <span className="text-sm font-medium text-slate-700">
+          Questão {index + 1} de {session.questions.length}
         </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span role="timer" aria-label="Tempo restante" className="flex items-center gap-1 font-mono text-base font-semibold text-indigo-700">
+            <MaterialIcon name="timer" /> {fmt(remaining)}
+          </span>
+          <button
+            type="button"
+            onClick={togglePause}
+            className="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium text-slate-700 ring-1 ring-slate-300 hover:bg-slate-50"
+          >
+            <MaterialIcon name={paused ? "play_arrow" : "pause"} className="text-base" />
+            {paused ? "Retomar" : "Pausar"}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleFocusMode}
+            className="flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50"
+          >
+            <MaterialIcon name={focusMode ? "close_fullscreen" : "fullscreen"} className="text-base" />
+            {focusMode ? "Sair do Modo Foco" : "Modo Foco"}
+          </button>
+          <button
+            type="button"
+            onClick={finishNow}
+            className="rounded-full bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+          >
+            Finalizar simulado
+          </button>
+        </div>
       </div>
-      <article className="space-y-3 rounded-3xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-        {q.associatedText && <div className="rounded-2xl bg-slate-50 p-3 text-sm"><RichContent text={q.associatedText} /></div>}
+
+      <nav aria-label="Mapa de questões" className="flex flex-wrap gap-1.5">
+        {session.questions.map((item, i) => {
+          const answered = session.answerOf(item.id) !== null;
+          const isConf = session.isConfirmed(item.id);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setIndex(i)}
+              aria-label={`Ir para questão ${i + 1}`}
+              aria-current={i === index ? "step" : undefined}
+              className={`size-8 rounded-full text-xs font-semibold transition ${
+                i === index
+                  ? "bg-indigo-600 text-white"
+                  : isConf
+                  ? "bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300"
+                  : answered
+                  ? "bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200"
+                  : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              {i + 1}
+            </button>
+          );
+        })}
+      </nav>
+
+      <article className="space-y-3 rounded-3xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
+        {q.associatedText && (
+          <div className="rounded-2xl bg-slate-50 p-3 text-sm">
+            <RichContent text={q.associatedText} />
+          </div>
+        )}
         <RichContent text={q.statement.raw} className="text-sm font-medium" />
         {q.images.map((img) => (
           // eslint-disable-next-line @next/next/no-img-element
@@ -81,81 +298,355 @@ function Runner({ session, onExit }: { session: ExamSession; onExit: () => void 
           {q.alternatives.items.map((a) => {
             const isStruck = struck.includes(a.letter);
             const letter: AlternativeLetter = a.letter;
+            const locked = session.requiresConfirmation && confirmed;
             return (
               <li key={letter} className="flex items-stretch gap-2">
-                <button type="button" aria-pressed={chosen === letter} aria-label={`Marcar alternativa ${letter}`}
-                  onClick={() => { session.answer(q.id, letter); rerender(); }}
-                  className={`flex flex-1 gap-2 rounded-xl px-3 py-2 text-left text-sm ring-1 ${chosen === letter ? "bg-indigo-50 ring-2 ring-indigo-500" : "bg-white ring-slate-200 hover:bg-slate-50"} ${isStruck ? "text-slate-400 line-through" : ""}`}>
+                <button
+                  type="button"
+                  disabled={locked}
+                  aria-pressed={chosen === letter}
+                  aria-label={`Marcar alternativa ${letter}`}
+                  onClick={() => {
+                    session.answer(q.id, letter);
+                    rerender();
+                  }}
+                  className={`flex flex-1 gap-2 rounded-xl px-3 py-2 text-left text-sm ring-1 ${
+                    chosen === letter ? "bg-indigo-50 ring-2 ring-indigo-500" : "bg-white ring-slate-200 hover:bg-slate-50"
+                  } ${isStruck ? "text-slate-400 line-through" : ""} disabled:cursor-default`}
+                >
                   <span className="font-display font-bold">{letter})</span>
                   <RichContent text={a.text.raw} />
                 </button>
-                <button type="button" aria-pressed={isStruck} aria-label={`Riscar alternativa ${letter}`}
-                  onClick={() => { session.toggleStrike(q.id, letter); rerender(); }}
-                  className="rounded-xl px-2 text-slate-500 ring-1 ring-slate-200 hover:bg-slate-50">
+                <button
+                  type="button"
+                  disabled={locked}
+                  aria-pressed={isStruck}
+                  aria-label={`Riscar alternativa ${letter}`}
+                  onClick={() => {
+                    session.toggleStrike(q.id, letter);
+                    rerender();
+                  }}
+                  className="rounded-xl px-2 text-slate-500 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-40"
+                >
                   <MaterialIcon name="format_strikethrough" />
                 </button>
               </li>
             );
           })}
         </ul>
+
+        {session.requiresConfirmation && !confirmed && (
+          <div className="pt-2">
+            <button
+              type="button"
+              disabled={!chosen}
+              onClick={() => {
+                session.confirmAnswer(q.id);
+                rerender();
+              }}
+              className="rounded-full bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              Confirmar resposta
+            </button>
+          </div>
+        )}
+
+        {feedback && <FeedbackCard item={feedback} />}
       </article>
+
       <div className="flex items-center justify-between">
-        <div className="flex gap-2">
-          <button type="button" disabled={index === 0} onClick={() => setIndex(index - 1)}
-            className="rounded-full px-4 py-2 text-sm ring-1 ring-slate-300 disabled:opacity-40">Anterior</button>
-          <button type="button" disabled={index === session.questions.length - 1} onClick={() => setIndex(index + 1)}
-            className="rounded-full px-4 py-2 text-sm ring-1 ring-slate-300 disabled:opacity-40">Próxima</button>
-        </div>
-        <button type="button" onClick={() => setResult(session.finish())}
-          className="rounded-full bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700">Finalizar simulado</button>
+        <button
+          type="button"
+          disabled={index === 0}
+          onClick={() => setIndex(index - 1)}
+          className="rounded-full bg-white px-4 py-2 text-sm ring-1 ring-slate-300 disabled:opacity-40"
+        >
+          Anterior
+        </button>
+        <button
+          type="button"
+          disabled={index === session.questions.length - 1}
+          onClick={() => setIndex(index + 1)}
+          className="rounded-full bg-white px-4 py-2 text-sm ring-1 ring-slate-300 disabled:opacity-40"
+        >
+          Próxima
+        </button>
       </div>
     </section>
   );
 }
 
 export interface ExamTabProps {
-  readonly questionIds: readonly string[];
+  readonly focusMode: boolean;
+  readonly onFocusModeChange: (focus: boolean) => void;
+  readonly bankRevision: number;
 }
 
-export function ExamTab({ questionIds }: ExamTabProps) {
-  const { exam } = useServices();
-  const [minutes, setMinutes] = useState(10);
+export function ExamTab({ focusMode, onFocusModeChange, bankRevision }: ExamTabProps) {
+  const { buildExam, exam, syllabus, questions } = useServices();
+  const [selectionMode, setSelectionMode] = useState<"topics" | "syllabus_text">("topics");
+  const [selectedTopics, setSelectedTopics] = useState<readonly string[]>([]);
+  const [rawSyllabusText, setRawSyllabusText] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [board, setBoard] = useState("");
+  const [year, setYear] = useState("");
+  const [questionCount, setQuestionCount] = useState(5);
+  const [minutes, setMinutes] = useState(15);
+  const [feedbackMode, setFeedbackMode] = useState<FeedbackMode>("end_of_exam");
   const [session, setSession] = useState<ExamSession | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
-  if (session) return <Runner session={session} onExit={() => setSession(null)} />;
+  const loadMeta = useCallback(async () => {
+    const [tree, all, counts] = await Promise.all([
+      syllabus.getTree(),
+      questions.list(),
+      buildExam.topicCounts({
+        sourceFilter,
+        board: board || undefined,
+        year: year ? Number(year) : undefined,
+      }),
+    ]);
+    return {
+      tree,
+      counts,
+      boards: [...new Set(all.map((q) => q.board))],
+      years: [...new Set(all.map((q) => q.year))].sort((a, b) => b - a),
+      rev: bankRevision,
+    };
+  }, [syllabus, questions, buildExam, sourceFilter, board, year, bankRevision]);
+
+  const meta = useAsyncData(loadMeta);
+  const topicTitles = useMemo(() => collectTitles(meta.data?.tree ?? []), [meta.data?.tree]);
+
+  const config = useMemo(
+    () =>
+      ExamSessionConfig.create({
+        questionCount: Math.max(1, questionCount || 1),
+        feedbackMode,
+        sourceFilter,
+        selectedTopicIds: selectionMode === "topics" ? selectedTopics : [],
+        rawSyllabusText: selectionMode === "syllabus_text" ? rawSyllabusText : "",
+        board: board || undefined,
+        year: year ? Number(year) : undefined,
+      }),
+    [questionCount, feedbackMode, sourceFilter, selectionMode, selectedTopics, rawSyllabusText, board, year]
+  );
+
+  const loadPreview = useCallback(() => buildExam.preview(config), [buildExam, config]);
+  const preview = useAsyncData(loadPreview);
+  const plan: MockExamPlan | undefined = preview.data;
+
+  if (session) {
+    return (
+      <Runner
+        session={session}
+        focusMode={focusMode}
+        topicTitles={topicTitles}
+        onToggleFocusMode={() => onFocusModeChange(!focusMode)}
+        onFinished={() => onFocusModeChange(false)}
+        onNewExam={() => {
+          setSession(null);
+          onFocusModeChange(false);
+        }}
+        onRestoreWorkspace={() => {
+          setSession(null);
+          onFocusModeChange(false);
+        }}
+      />
+    );
+  }
+
+  const toggleTopic = (id: string) =>
+    setSelectedTopics((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
 
   const start = async () => {
     setError(null);
     setStarting(true);
     try {
-      setSession(await exam.start({ questionIds, durationSeconds: minutes * 60 }));
+      const built = await buildExam.execute(config);
+      if (built.questions.length === 0) {
+        setError("Nenhuma questão disponível para os critérios escolhidos.");
+        return;
+      }
+      const started = await exam.start({
+        questionIds: built.questions.map((q) => q.id),
+        durationSeconds: Math.max(1, minutes) * 60,
+        feedbackMode,
+      });
+      setSession(started);
+      onFocusModeChange(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Não foi possível iniciar.");
+      setError(e instanceof Error ? e.message : "Não foi possível iniciar o simulado.");
     } finally {
       setStarting(false);
     }
   };
 
+  const renderTopicNodes = (nodes: readonly SyllabusNode[], depth = 0) => (
+    <ul className={depth > 0 ? "ml-4 border-l border-slate-200 pl-2" : "space-y-1"}>
+      {nodes.map((node) => {
+        const count = meta.data?.counts.get(node.id) ?? 0;
+        const checked = selectedTopics.includes(node.id);
+        return (
+          <li key={node.id}>
+            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-sm hover:bg-slate-50">
+              <span className="flex items-center gap-2 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleTopic(node.id)}
+                  className="accent-indigo-600"
+                />
+                <span>{node.title}</span>
+              </span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-600">
+                {count}
+              </span>
+            </label>
+            {node.children.length > 0 && renderTopicNodes(node.children, depth + 1)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+
+  const availableCount = plan?.availableCount ?? 0;
+
   return (
-    <div className="space-y-4 rounded-3xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-      <h3 className="font-display text-base font-bold text-slate-800">Executor de Simulado</h3>
-      <p className="text-sm text-slate-600" data-testid="exam-count">
-        {questionIds.length === 0
-          ? "Marque “Incluir no simulado” nas questões do Explorador para montar sua prova."
-          : `${questionIds.length} questão(ões) selecionada(s).`}
-      </p>
-      <label className="block max-w-40 space-y-1 text-xs font-medium text-slate-600">Duração (minutos)
-        <input type="number" min={1} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))}
-          className="w-full rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200" />
-      </label>
-      <button type="button" disabled={questionIds.length === 0 || starting} onClick={() => void start()}
-        className="flex items-center gap-2 rounded-full bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
-        <MaterialIcon name="play_arrow" /> Iniciar simulado
-      </button>
-      {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+    <div className="mx-auto max-w-4xl space-y-5">
+      <section aria-label="Configurador de Simulado" className="space-y-5 rounded-3xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-lg font-bold text-slate-900">Configurador de Simulado</h3>
+            <p className="text-xs text-slate-500">Monte sua prova a partir do Banco de Questões Disponíveis.</p>
+          </div>
+          <span data-testid="available-questions-badge" className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+            Disponíveis: {availableCount}
+          </span>
+        </div>
+
+        <div className="space-y-3">
+          <div className="flex gap-2" role="group" aria-label="Modo de seleção de conteúdo">
+            <button
+              type="button"
+              aria-pressed={selectionMode === "topics"}
+              onClick={() => setSelectionMode("topics")}
+              className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+                selectionMode === "topics" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              Por Tópicos do Banco
+            </button>
+            <button
+              type="button"
+              aria-pressed={selectionMode === "syllabus_text"}
+              onClick={() => setSelectionMode("syllabus_text")}
+              className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+                selectionMode === "syllabus_text" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              Colar Texto do Edital
+            </button>
+          </div>
+
+          {selectionMode === "topics" ? (
+            <div className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
+              {renderTopicNodes(meta.data?.tree ?? [])}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-slate-600">
+                Cole os tópicos do edital (um por linha ou separados por ponto e vírgula)
+                <textarea
+                  rows={4}
+                  value={rawSyllabusText}
+                  onChange={(e) => setRawSyllabusText(e.target.value)}
+                  placeholder="Ex.: Atos Administrativos; Licitações e Contratos (Lei 14.133); Probabilidade"
+                  className={`${fieldCls} mt-1`}
+                />
+              </label>
+              {plan && plan.coverage !== null && (
+                <p data-testid="syllabus-coverage" className="text-xs text-indigo-700">
+                  Cobertura do edital: <b>{Math.round(plan.coverage * 100)}%</b> · {plan.matchedTopicIds.length} tópico(s) identificado(s)
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <label className="space-y-1 text-xs font-medium text-slate-600">
+            Origem
+            <select aria-label="Origem das questões" className={fieldCls} value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}>
+              <option value="all">Misto</option>
+              <option value="real_only">Somente Reais de Concurso</option>
+              <option value="generated_only">Somente Geradas (Auditadas)</option>
+            </select>
+          </label>
+          <label className="space-y-1 text-xs font-medium text-slate-600">
+            Banca
+            <select aria-label="Banca do simulado" className={fieldCls} value={board} onChange={(e) => setBoard(e.target.value)}>
+              <option value="">Todas</option>
+              {(meta.data?.boards ?? []).map((b) => <option key={b} value={b}>{b}</option>)}
+            </select>
+          </label>
+          <label className="space-y-1 text-xs font-medium text-slate-600">
+            Ano
+            <select aria-label="Ano do simulado" className={fieldCls} value={year} onChange={(e) => setYear(e.target.value)}>
+              <option value="">Todos</option>
+              {(meta.data?.years ?? []).map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </label>
+          <label className="space-y-1 text-xs font-medium text-slate-600">
+            Quantidade
+            <input type="number" min={1} max={Math.max(1, availableCount)} value={questionCount}
+              onChange={(e) => setQuestionCount(Number(e.target.value))} className={fieldCls} />
+          </label>
+          <label className="space-y-1 text-xs font-medium text-slate-600">
+            Duração (min)
+            <input type="number" min={1} value={minutes}
+              onChange={(e) => setMinutes(Number(e.target.value))} className={fieldCls} />
+          </label>
+        </div>
+
+        <fieldset className="space-y-2">
+          <legend className="text-xs font-medium text-slate-600">Modo de Feedback</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className={`flex cursor-pointer items-start gap-2 rounded-2xl p-3 text-xs ring-1 ${
+              feedbackMode === "immediate" ? "bg-indigo-50 ring-indigo-400" : "bg-slate-50 ring-slate-200"
+            }`}>
+              <input type="radio" name="feedbackMode" value="immediate" checked={feedbackMode === "immediate"}
+                onChange={() => setFeedbackMode("immediate")} className="mt-0.5 accent-indigo-600" />
+              <span>
+                <strong className="block text-slate-800">Feedback Imediato (Treino Ativo)</strong>
+                <span className="text-slate-500">Mostra gabarito e diagnóstico logo após confirmar cada questão.</span>
+              </span>
+            </label>
+            <label className={`flex cursor-pointer items-start gap-2 rounded-2xl p-3 text-xs ring-1 ${
+              feedbackMode === "end_of_exam" ? "bg-indigo-50 ring-indigo-400" : "bg-slate-50 ring-slate-200"
+            }`}>
+              <input type="radio" name="feedbackMode" value="end_of_exam" checked={feedbackMode === "end_of_exam"}
+                onChange={() => setFeedbackMode("end_of_exam")} className="mt-0.5 accent-indigo-600" />
+              <span>
+                <strong className="block text-slate-800">Feedback Somente no Final (Modo Prova Real)</strong>
+                <span className="text-slate-500">Permite revisar respostas e revela o resultado apenas ao finalizar.</span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+
+        <button
+          type="button"
+          disabled={availableCount === 0 || starting}
+          onClick={() => void start()}
+          className="flex items-center gap-2 rounded-full bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+        >
+          <MaterialIcon name="play_arrow" /> {starting ? "Preparando…" : "Iniciar Simulado (Modo Foco)"}
+        </button>
+        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+      </section>
     </div>
   );
 }
-

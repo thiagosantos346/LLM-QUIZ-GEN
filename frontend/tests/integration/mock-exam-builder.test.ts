@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  ApproveGeneratedQuestionUseCase,
+  AuditQuestionQualityUseCase,
+  BuildMockExamUseCase,
+  QuestionQualityAuditChain,
+  RunMockExamSessionUseCase,
+  SyllabusTextMatcherService,
+} from "@/application";
+import { ExamSessionConfig } from "@/domain";
+import {
+  FakeQuestionGeneratorGateway,
+  InMemoryExamQuestionRepository,
+  InMemorySyllabusRepository,
+  SYLLABUS_TREE,
+  seedQuestions,
+} from "@/infrastructure";
+
+const fast = { latencyMs: 0 };
+let questions: InMemoryExamQuestionRepository;
+let syllabus: InMemorySyllabusRepository;
+let gateway: FakeQuestionGeneratorGateway;
+
+beforeEach(() => {
+  questions = new InMemoryExamQuestionRepository(seedQuestions(), fast);
+  syllabus = new InMemorySyllabusRepository(SYLLABUS_TREE, 0);
+  gateway = new FakeQuestionGeneratorGateway(fast);
+});
+
+describe("SyllabusTextMatcherService", () => {
+  it("matches pasted syllabus lines ignoring accents, numbering and case", () => {
+    const matcher = new SyllabusTextMatcherService();
+    const res = matcher.match(
+      "1. Controle externo e tribunais de contas;\n2. Licitacoes e contratos (Lei 14.133);\n3. Blockchain quântico",
+      SYLLABUS_TREE
+    );
+    expect(res.matchedTopicIds).toEqual(expect.arrayContaining(["cf-ce", "da-lic"]));
+    expect(res.coverage).toBeCloseTo(2 / 3);
+    expect(res.unmatchedItems).toEqual(["Blockchain quântico"]);
+  });
+});
+
+describe("BuildMockExamUseCase", () => {
+  it("counts available questions per topic without double counting parents", async () => {
+    const builder = new BuildMockExamUseCase(questions, syllabus);
+    const counts = await builder.topicCounts({ sourceFilter: "real_only" });
+    expect(counts.get("da")).toBe(2); // fgv-2024-da-1, cebraspe-2023-da-1 (not gen-seed-1, no double count)
+    expect(counts.get("pt-int")).toBe(1);
+  });
+
+  it("caps questionCount at availableCount and supports sourceFilter", async () => {
+    const builder = new BuildMockExamUseCase(questions, syllabus, undefined, () => 0.5);
+    const plan = await builder.execute(
+      ExamSessionConfig.create({
+        questionCount: 50,
+        feedbackMode: "end_of_exam",
+        sourceFilter: "real_only",
+        selectedTopicIds: ["da"],
+      })
+    );
+    expect(plan.availableCount).toBe(2);
+    expect(plan.questions).toHaveLength(2);
+    expect(plan.questions.every((q) => q.origin === "real")).toBe(true);
+  });
+
+  it("builds an exam from raw syllabus text and reports coverage", async () => {
+    const builder = new BuildMockExamUseCase(questions, syllabus);
+    const plan = await builder.execute(
+      ExamSessionConfig.create({
+        questionCount: 5,
+        feedbackMode: "immediate",
+        rawSyllabusText: "Atos Administrativos\nMatemática Financeira",
+      })
+    );
+    expect(plan.coverage).toBe(1);
+    expect(plan.matchedTopicIds).toEqual(expect.arrayContaining(["da-atos", "rl-fin"]));
+    expect(plan.questions.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("ApproveGeneratedQuestionUseCase", () => {
+  it("approves clean generated items and blocks flawed ones", async () => {
+    const audit = new AuditQuestionQualityUseCase(QuestionQualityAuditChain.default(gateway), questions, gateway);
+    const approve = new ApproveGeneratedQuestionUseCase(audit, questions);
+
+    const approved = await approve.execute("gen-seed-1");
+    expect(approved.status).toBe("approved");
+    await expect(approve.execute("gen-seed-2")).rejects.toThrow(/failed the quality audit/);
+  });
+});
+
+describe("RunMockExamSessionUseCase feedback strategies", () => {
+  it("hides answer key until finish() in end_of_exam mode and allows changing answers", async () => {
+    const session = await new RunMockExamSessionUseCase(questions, gateway).start({
+      questionIds: ["fgv-2023-rl-3"],
+      durationSeconds: 120,
+      feedbackMode: "end_of_exam",
+    });
+
+    session.answer("fgv-2023-rl-3", "A");
+    expect(session.getFeedback("fgv-2023-rl-3")).toBeNull();
+    session.answer("fgv-2023-rl-3", "C");
+    expect(session.getFeedback("fgv-2023-rl-3")).toBeNull();
+
+    const result = session.finish();
+    expect(result.score).toBe(1);
+    expect(session.getFeedback("fgv-2023-rl-3")?.isCorrect).toBe(true);
+    expect(result.topicStats).toEqual(
+      expect.arrayContaining([{ topicId: "rl-prob", total: 1, correct: 1 }])
+    );
+  });
+
+  it("reveals feedback immediately after confirmAnswer() in immediate mode and locks answer", async () => {
+    const session = await new RunMockExamSessionUseCase(questions, gateway).start({
+      questionIds: ["fgv-2023-rl-3"],
+      durationSeconds: 120,
+      feedbackMode: "immediate",
+    });
+
+    session.answer("fgv-2023-rl-3", "A");
+    expect(session.getFeedback("fgv-2023-rl-3")).toBeNull();
+
+    const fb = session.confirmAnswer("fgv-2023-rl-3");
+    expect(fb).not.toBeNull();
+    expect(fb?.isCorrect).toBe(false);
+    expect(fb?.correct).toBe("C");
+    expect(fb?.diagnosis?.cognitiveError).toBe("Produto simples");
+    expect(() => session.answer("fgv-2023-rl-3", "C")).toThrow(/already confirmed/);
+  });
+
+  it("supports pausing and resuming the timer", async () => {
+    let now = 0;
+    const session = await new RunMockExamSessionUseCase(questions, gateway, () => now).start({
+      questionIds: ["fcc-2023-rl-1"],
+      durationSeconds: 60,
+    });
+    now = 10_000;
+    session.pause();
+    now = 40_000;
+    expect(session.remainingSeconds()).toBe(50);
+    session.resume();
+    now = 50_000;
+    expect(session.remainingSeconds()).toBe(40);
+  });
+});

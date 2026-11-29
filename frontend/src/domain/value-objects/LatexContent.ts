@@ -5,15 +5,26 @@ export type LatexSegment =
   | { readonly kind: "inline"; readonly value: string }
   | { readonly kind: "block"; readonly value: string };
 
+const MASK = "\u0000";
+
+/**
+ * Hides dollar signs that are NOT math delimiters, preserving string length:
+ * escaped dollars (`\$`) and Brazilian currency (`R$ 1.500,00`).
+ */
+const maskNonMath = (raw: string): string =>
+  raw
+    .replace(/\\\$/g, `\\${MASK}`)
+    .replace(/R\$(?=\s?\d)/g, `R${MASK}`);
+
 /** Value Object: Markdown text that may embed LaTeX ($..$ inline, $$..$$ block). */
 export class LatexContent {
   private constructor(readonly raw: string) {}
 
   static create(raw: string): LatexContent {
-    const stripped = raw.replace(/\\\$/g, "");
-    const blockCount = (stripped.match(/\$\$/g) ?? []).length;
+    const masked = maskNonMath(raw);
+    const blockCount = (masked.match(/\$\$/g) ?? []).length;
     if (blockCount % 2 !== 0) throw new Error("Unbalanced $$ LaTeX delimiter.");
-    const withoutBlocks = stripped.replace(/\$\$/g, "");
+    const withoutBlocks = masked.replace(/\$\$/g, "");
     if ((withoutBlocks.match(/\$/g) ?? []).length % 2 !== 0) {
       throw new Error("Unbalanced $ LaTeX delimiter.");
     }
@@ -30,17 +41,20 @@ export class LatexContent {
   }
 
   segments(): readonly LatexSegment[] {
+    const masked = maskNonMath(this.raw);
+    const unmask = (s: string) => s.replaceAll(MASK, "$").replace(/\\\$/g, "$");
     const result: LatexSegment[] = [];
     const pattern = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
     let last = 0;
-    for (const m of this.raw.matchAll(pattern)) {
+    for (const m of masked.matchAll(pattern)) {
       const index = m.index ?? 0;
-      if (index > last) result.push({ kind: "text", value: this.raw.slice(last, index) });
-      if (m[1] !== undefined) result.push({ kind: "block", value: m[1].trim() });
-      else result.push({ kind: "inline", value: (m[2] ?? "").trim() });
+      if (index > last) result.push({ kind: "text", value: unmask(this.raw.slice(last, index)) });
+      const body = m[1] ?? m[2] ?? "";
+      const value = unmask(body).trim();
+      result.push({ kind: m[1] !== undefined ? "block" : "inline", value });
       last = index + m[0].length;
     }
-    if (last < this.raw.length) result.push({ kind: "text", value: this.raw.slice(last) });
+    if (last < this.raw.length) result.push({ kind: "text", value: unmask(this.raw.slice(last)) });
     return result;
   }
 
