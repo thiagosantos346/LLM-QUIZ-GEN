@@ -91,3 +91,26 @@ class AssetReference:
     filename: str
     url: str
     alt_text: str | None = None
+
+
+@dataclass(frozen=True)
+class SyllabusTopicQuery:
+    """Normalized syllabus topic query enriched with parent axis context."""
+
+    topic_id: str
+    title: str
+    keywords: tuple[str, ...] = ()
+    parent_axis: str | None = None
+
+    def to_query_text(self) -> str:
+        parts = [self.parent_axis, self.title, *self.keywords]
+        return " ".join(p.strip() for p in parts if p and p.strip())
+
+
+@dataclass(frozen=True)
+class TopicAdherence:
+    """Adherence score of a question against a specific syllabus topic."""
+
+    topic_id: str
+    title: str
+    score: float

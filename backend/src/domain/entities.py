@@ -7,7 +7,13 @@ from dataclasses import dataclass, replace
 from typing import Literal
 from urllib.parse import urlparse
 
-from src.domain.value_objects import AlternativeMap, AssetReference, BoardMetadata, LatexText
+from src.domain.value_objects import (
+    AlternativeMap,
+    AssetReference,
+    BoardMetadata,
+    LatexText,
+    TopicAdherence,
+)
 
 QuestionStatus = Literal["valida", "anulada", "alterada", "pendente_gabarito"]
 AnswerKeyStatus = Literal["valida", "anulada", "alterada"]
@@ -96,3 +102,25 @@ class LlmProfile:
         parsed = urlparse(self.base_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ValueError("Invalid base_url: must be http or https.")
+
+
+@dataclass(frozen=True)
+class PyramidMatchResult:
+    """Hybrid RAG + Knowledge Pyramid match result for a question."""
+
+    question_uid: str
+    overall_score: float
+    vector_score: float
+    lexical_score: float
+    matched_topics: tuple[TopicAdherence, ...]
+    is_pyramid_question: bool
+
+
+@dataclass(frozen=True)
+class IndexSyncStatus:
+    """Synchronization status between SQLite question bank and RAG indices."""
+
+    total_questions: int
+    indexed_vectors: int
+    pending_count: int
+    embedding_model: str

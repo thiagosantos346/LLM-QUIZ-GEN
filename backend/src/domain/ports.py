@@ -75,3 +75,49 @@ class IAnswerKeyParserPort(ABC):
 class IVisionEnricherPort(ABC):
     @abstractmethod
     def describe_image(self, image_path: Path, profile: LlmProfile) -> str: ...
+
+
+@dataclass(frozen=True)
+class VectorHit:
+    uid: str
+    score: float
+
+
+@dataclass(frozen=True)
+class LexicalHit:
+    uid: str
+    score: float
+
+
+class IEmbeddingGatewayPort(ABC):
+    @property
+    @abstractmethod
+    def model_name(self) -> str: ...
+
+    @abstractmethod
+    def embed_texts(self, texts: list[str]) -> list[list[float]]: ...
+
+
+class IVectorStorePort(ABC):
+    @abstractmethod
+    def upsert_documents(
+        self,
+        ids: list[str],
+        embeddings: list[list[float]],
+        documents: list[str],
+        metadatas: list[dict[str, str]],
+    ) -> None: ...
+
+    @abstractmethod
+    def query_similar(self, query_embedding: list[float], top_k: int = 10) -> list[VectorHit]: ...
+
+    @abstractmethod
+    def count(self) -> int: ...
+
+
+class ILexicalSearchPort(ABC):
+    @abstractmethod
+    def index_documents(self, ids: list[str], documents: list[str]) -> None: ...
+
+    @abstractmethod
+    def search_bm25(self, query: str, top_k: int = 10) -> list[LexicalHit]: ...
