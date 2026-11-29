@@ -55,7 +55,7 @@ export class LengthBiasValidator extends AuditHandler {
     if (correctIsLongest && correctDeviation > this.options.correctLongestTolerance) {
       state.lengthBiasDetected = true;
       state.findings.push({
-        validator: "LengthBiasValidator", severity: "error", letter: question.answer,
+        validator: "LengthBiasValidator", severity: "error",
         message: `O gabarito é a alternativa mais longa (${Math.round(correctDeviation * 100)}% acima da média).`,
       });
     } else if (m.ratio > this.options.maxRatio) {
@@ -147,3 +147,4 @@ export class QuestionQualityAuditChain {
     });
   }
 }
+

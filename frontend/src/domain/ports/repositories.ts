@@ -2,6 +2,7 @@
 
 import type { ExamQuestion, QuestionStatus } from "../entities/ExamQuestion";
 import type { SyllabusNode } from "../entities/SyllabusNode";
+import type { DistractorJustification } from "../entities/GeneratedItemAudit";
 import type { LlmProviderProfile } from "../entities/LlmProviderProfile";
 import type { AlternativeLetter } from "../value-objects/AlternativeSet";
 
@@ -47,6 +48,8 @@ export interface IQuestionGeneratorGateway {
     question: ExamQuestion,
     letters: readonly AlternativeLetter[]
   ): Promise<ExamQuestion>;
+  explainDistractors(question: ExamQuestion): Promise<readonly DistractorJustification[]>;
   /** Solves the question without access to the answer key. */
   blindSolve(question: ExamQuestion): Promise<AlternativeLetter | null>;
 }
+
