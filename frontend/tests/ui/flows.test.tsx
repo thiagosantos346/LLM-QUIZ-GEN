@@ -1,0 +1,116 @@
+﻿// SPDX-License-Identifier: AGPL-3.0-only
+
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { createServices, NotebookApp } from "@/presentation";
+
+const setup = () => {
+  render(<NotebookApp services={createServices({ latencyMs: 0 })} />);
+  return userEvent.setup();
+};
+
+describe("UI flow: pirâmide de conhecimento", () => {
+  it("filters the explorer by the selected syllabus node and restores on clear", async () => {
+    const user = setup();
+    await screen.findByRole("article", { name: "Questão fcc-2023-rl-1" });
+    await user.click(screen.getByRole("checkbox", { name: "Direito Administrativo" }));
+
+    expect(await screen.findByRole("article", { name: "Questão cebraspe-2023-da-1" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Questão fcc-2023-rl-1" })).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Aderência/).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("button", { name: /Limpar/ }));
+    expect(await screen.findByRole("article", { name: "Questão fcc-2023-rl-1" })).toBeInTheDocument();
+  });
+
+  it("filters by board using the sources filters", async () => {
+    const user = setup();
+    await screen.findByRole("article", { name: "Questão fcc-2023-rl-1" });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Filtrar por banca" }), "ENEM");
+    expect(await screen.findByRole("article", { name: "Questão enem-2023-fis-1" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Questão fcc-2023-rl-1" })).not.toBeInTheDocument();
+    expect(screen.getByAltText(/Circuito com fonte/)).toBeInTheDocument();
+  });
+});
+
+describe("UI flow: upload de PDF", () => {
+  it("shows the imported source and adds the extracted questions to the bank", async () => {
+    const user = setup();
+    await screen.findByRole("article", { name: "Questão fcc-2023-rl-1" });
+    const before = screen.getAllByRole("article").length;
+
+    const file = new File(["%PDF-1.4"], "prova-fcc-2024.pdf", { type: "application/pdf" });
+    await user.upload(screen.getByLabelText(/Enviar PDF/), file);
+
+    const list = await screen.findByRole("list", { name: "Fontes importadas" });
+    expect(within(list).getByText("prova-fcc-2024.pdf")).toBeInTheDocument();
+    expect(within(list).getByText("2 questões")).toBeInTheDocument();
+    await screen.findByText(`${before + 2} questão(ões) encontrada(s)`);
+  });
+});
+
+describe("UI flow: gerar e auditar", () => {
+  it("generates styled questions, audits the first and lists it in the bank", async () => {
+    const user = setup();
+    await user.click(screen.getByRole("tab", { name: /Gerador/ }));
+    await user.selectOptions(screen.getByLabelText("Banca-alvo"), "VERBENA");
+    expect(screen.getByText(/4 alternativas/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Gerar Questões" }));
+
+    const generated = await screen.findByRole("region", { name: "Questões geradas" });
+    expect(within(generated).getAllByRole("button", { name: /Auditar questão/ })).toHaveLength(2);
+
+    const studio = screen.getByRole("region", { name: "Quality Studio" });
+    expect(await within(studio).findByText(/Item (aprovado|reprovado)/)).toBeInTheDocument();
+    expect(within(studio).getByTestId("blind-solver-status")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /Explorador/ }));
+    expect(await screen.findByRole("article", { name: "Questão gen-verbena-1" })).toBeInTheDocument();
+  });
+});
+
+describe("UI flow: simulado completo", () => {
+  it("runs a mock exam, strikes distractors and shows the cognitive-error diagnosis", async () => {
+    const user = setup();
+    await screen.findByRole("article", { name: "Questão fgv-2023-rl-3" });
+    await user.click(screen.getByRole("checkbox", { name: "Incluir fgv-2023-rl-3 no simulado" }));
+    await user.click(screen.getByRole("checkbox", { name: "Incluir fcc-2023-rl-1 no simulado" }));
+
+    await user.click(screen.getByRole("tab", { name: /Simulado/ }));
+    expect(screen.getByTestId("exam-count")).toHaveTextContent("2 questão(ões) selecionada(s)");
+    await user.click(screen.getByRole("button", { name: /Iniciar simulado/ }));
+
+    expect(await screen.findByRole("timer", { name: "Tempo restante" })).toHaveTextContent("10:00");
+    await user.click(screen.getByRole("button", { name: "Riscar alternativa B" }));
+    expect(screen.getByRole("button", { name: "Riscar alternativa B" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Marcar alternativa A" })); // wrong
+    await user.click(screen.getByRole("button", { name: "Próxima" }));
+    await user.click(screen.getByRole("button", { name: "Marcar alternativa C" })); // correct
+    await user.click(screen.getByRole("button", { name: "Finalizar simulado" }));
+
+    expect(await screen.findByTestId("exam-score")).toHaveTextContent("1/2");
+    const wrong = screen.getByRole("article", { name: "Gabarito comentado fgv-2023-rl-3" });
+    expect(within(wrong).getByRole("note")).toHaveTextContent("Produto simples");
+    expect(screen.getByRole("article", { name: "Gabarito comentado fcc-2023-rl-1" })).toHaveTextContent("Acertou");
+
+    await user.click(screen.getByRole("button", { name: "Novo simulado" }));
+    expect(screen.getByRole("button", { name: /Iniciar simulado/ })).toBeInTheDocument();
+  });
+
+  it("blocks starting without selected questions", async () => {
+    const user = setup();
+    await user.click(screen.getByRole("tab", { name: /Simulado/ }));
+    expect(screen.getByRole("button", { name: /Iniciar simulado/ })).toBeDisabled();
+  });
+});
+
+describe("UI flow: perfis LLM", () => {
+  it("switches the active profile from the header selector", async () => {
+    const user = setup();
+    const select = await screen.findByRole("combobox", { name: "Perfil LLM ativo" });
+    await screen.findByRole("option", { name: /Groq/ });
+    await user.selectOptions(select, "prof-groq");
+    expect(await screen.findByDisplayValue(/Groq/)).toBeInTheDocument();
+  });
+});

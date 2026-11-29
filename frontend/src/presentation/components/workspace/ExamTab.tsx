@@ -46,10 +46,10 @@ function Runner({ session, onExit }: { session: ExamSession; onExit: () => void 
               <p className="text-sm">Sua resposta: <b>{item.chosen ?? "—"}</b> · Gabarito: <b>{item.correct}</b></p>
               {item.explanation && <div className="text-sm"><b>Comentário: </b><RichContent text={item.explanation} className="inline" /></div>}
               {item.diagnosis && (
-                <p role="note" className="rounded-2xl bg-white p-3 text-sm ring-1 ring-red-200">
+                <div role="note" className="rounded-2xl bg-white p-3 text-sm ring-1 ring-red-200">
                   <b>Diagnóstico do erro ({item.diagnosis.letter}): </b>{item.diagnosis.cognitiveError}.{" "}
                   <RichContent text={item.diagnosis.rationale} className="inline" />
-                </p>
+                </div>
               )}
             </article>
           );
@@ -158,3 +158,4 @@ export function ExamTab({ questionIds }: ExamTabProps) {
     </div>
   );
 }
+
