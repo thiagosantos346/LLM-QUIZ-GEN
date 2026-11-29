@@ -7,8 +7,11 @@ from pydantic import BaseModel, Field
 
 from src.domain import (
     AnswerKeyStatus,
+    AuditReport,
     ExtractedQuestion,
+    GeneratedQuestionDraft,
     IndexSyncStatus,
+    KnowledgeSource,
     LlmProfile,
     LlmRole,
     ProviderKind,
@@ -173,4 +176,118 @@ class PyramidMatchOut(BaseModel):
                 for t in m.matched_topics
             ],
             is_pyramid_question=m.is_pyramid_question,
+        )
+
+
+class KnowledgeSourceIn(BaseModel):
+    title: str
+    content: str
+    source_type: str = "text"
+
+
+class KnowledgeSourceOut(BaseModel):
+    id: str
+    title: str
+    content: str
+    source_type: str
+    created_at: str
+
+    @classmethod
+    def from_domain(cls, s: KnowledgeSource) -> KnowledgeSourceOut:
+        return cls(
+            id=s.id,
+            title=s.title,
+            content=s.content,
+            source_type=s.source_type,
+            created_at=s.created_at,
+        )
+
+
+class GenerationRequestIn(BaseModel):
+    board: str = "FCC"
+    topic: str
+    bloom_level: str = "aplicar"
+    quantity: int = 1
+    source_id: str | None = None
+
+
+class DistractorDiagnosticOut(BaseModel):
+    letter: str
+    trap_type: str
+    explanation: str
+
+
+class AuditFindingOut(BaseModel):
+    validator: str
+    severity: str
+    message: str
+    letter: str | None = None
+
+
+class AuditReportOut(BaseModel):
+    approved: bool
+    evidence_valid: bool
+    length_ratio: float
+    length_bias_detected: bool
+    blind_solver_passed: bool
+    blind_solver_notes: str
+    findings: list[AuditFindingOut]
+
+    @classmethod
+    def from_domain(cls, r: AuditReport) -> AuditReportOut:
+        return cls(
+            approved=r.approved,
+            evidence_valid=r.evidence_valid,
+            length_ratio=r.length_ratio,
+            length_bias_detected=r.length_bias_detected,
+            blind_solver_passed=r.blind_solver_passed,
+            blind_solver_notes=r.blind_solver_notes,
+            findings=[
+                AuditFindingOut(
+                    validator=f.validator,
+                    severity=f.severity,
+                    message=f.message,
+                    letter=f.letter,
+                )
+                for f in r.findings
+            ],
+        )
+
+
+class GeneratedDraftOut(BaseModel):
+    id: str
+    board: str
+    bloom_level: str
+    topic: str
+    stem: str
+    alternatives: dict[str, str]
+    correct_option: str
+    evidence_quote: str
+    distractor_diagnostics: list[DistractorDiagnosticOut]
+    audit_report: AuditReportOut | None = None
+    promoted_question_uid: str | None = None
+
+    @classmethod
+    def from_domain(cls, d: GeneratedQuestionDraft) -> GeneratedDraftOut:
+        return cls(
+            id=d.id,
+            board=d.board,
+            bloom_level=d.bloom_level,
+            topic=d.topic,
+            stem=d.stem.raw,
+            alternatives=d.alternatives.to_dict(),
+            correct_option=d.correct_option,
+            evidence_quote=d.evidence_quote,
+            distractor_diagnostics=[
+                DistractorDiagnosticOut(
+                    letter=diag.letter,
+                    trap_type=diag.trap_type,
+                    explanation=diag.explanation,
+                )
+                for diag in d.distractor_diagnostics
+            ],
+            audit_report=(
+                AuditReportOut.from_domain(d.audit_report) if d.audit_report else None
+            ),
+            promoted_question_uid=d.promoted_question_uid,
         )

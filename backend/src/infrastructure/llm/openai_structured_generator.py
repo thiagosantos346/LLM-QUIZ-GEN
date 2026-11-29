@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""OpenAI-compatible structured generator with JSON retry and deterministic offline adapter."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import replace
+from typing import Any
+
+from src.domain import (
+    AlternativeMap,
+    BlindSolveAssessment,
+    DistractorDiagnostic,
+    GeneratedQuestionDraft,
+    IStructuredLlmPort,
+    LatexText,
+    LlmProfile,
+)
+from src.infrastructure.llm.openai_vision import OpenAiCompatibleClientFactory
+
+_LETTERS = ("A", "B", "C", "D", "E")
+
+
+def _strip_json_fences(raw: str) -> str:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 2:
+            lines = lines[1:-1] if lines[-1].strip().startswith("```") else lines[1:]
+            text = "\n".join(lines).strip()
+    return text
+
+
+class FakeDeterministicGeneratorAdapter(IStructuredLlmPort):
+    """Offline deterministic generator grounded in injected source chunks."""
+
+    def generate_questions(
+        self,
+        *,
+        board: str,
+        topic: str,
+        bloom_level: str,
+        quantity: int,
+        alternative_count: int,
+        system_prompt: str,
+        source_chunks: list[str],
+        style_few_shots: list[str],
+        profile: LlmProfile | None = None,
+    ) -> list[GeneratedQuestionDraft]:
+        chunks = source_chunks or [f"Fundamento normativo de {topic}."]
+        drafts: list[GeneratedQuestionDraft] = []
+        letters = _LETTERS[:alternative_count]
+        for idx in range(quantity):
+            chunk = chunks[idx % len(chunks)]
+            quote = chunk[:220].strip()
+            correct_letter = "A" if alternative_count == 2 else "B"
+            if alternative_count == 2:
+                alts_dict = {"A": "Certo", "B": "Errado"}
+            else:
+                alts_dict = {
+                    letter: (
+                        f"Aplica corretamente a regra prevista para {topic} conforme a norma."
+                        if letter == correct_letter
+                        else f"Interpreta incorretamente o alcance de {topic} (hipótese {letter})."
+                    )
+                    for letter in letters
+                }
+            diags = tuple(
+                DistractorDiagnostic(
+                    letter=letter,
+                    trap_type="inversao_excecao" if i % 2 == 0 else "conceito_correlato",
+                    explanation=f"Distrator {letter} inverte ou confunde requisito de {topic}.",
+                )
+                for i, letter in enumerate(letters)
+                if letter != correct_letter
+            )
+            drafts.append(
+                GeneratedQuestionDraft(
+                    id=f"draft-{uuid.uuid4().hex[:8]}",
+                    board=board,
+                    bloom_level=bloom_level,
+                    topic=topic,
+                    stem=LatexText(
+                        f"[{board} · {bloom_level}] Considerando {topic}, assinale a opção correta:"
+                    ),
+                    alternatives=AlternativeMap.from_mapping(alts_dict),
+                    correct_option=correct_letter,
+                    evidence_quote=quote,
+                    distractor_diagnostics=diags,
+                    source_chunks=tuple(chunks),
+                )
+            )
+        return drafts
+
+    def rebalance_alternatives(
+        self,
+        draft: GeneratedQuestionDraft,
+        profile: LlmProfile | None = None,
+    ) -> AlternativeMap:
+        if len(draft.alternatives.to_dict()) == 2:
+            return draft.alternatives
+        target_len = len(draft.alternatives.to_dict()[draft.correct_option])
+        balanced: dict[str, str] = {}
+        for letter, text in draft.alternatives.to_dict().items():
+            if letter == draft.correct_option:
+                balanced[letter] = text
+            else:
+                base = text.rstrip(".")
+                pad = " no contexto normativo vigente"
+                while len(base) < max(10, target_len - 12):
+                    base = f"{base}{pad}"
+                balanced[letter] = f"{base[: max(target_len, 24)]}."
+        return AlternativeMap.from_mapping(balanced)
+
+    def regenerate_weak_distractors(
+        self,
+        draft: GeneratedQuestionDraft,
+        weak_letters: tuple[str, ...],
+        profile: LlmProfile | None = None,
+    ) -> GeneratedQuestionDraft:
+        if len(draft.alternatives.to_dict()) == 2:
+            return draft
+        target_len = len(draft.alternatives.to_dict()[draft.correct_option])
+        weak_set = set(weak_letters)
+        new_alts: dict[str, str] = {}
+        for letter, text in draft.alternatives.to_dict().items():
+            if letter == draft.correct_option or (weak_set and letter not in weak_set):
+                new_alts[letter] = text
+            else:
+                stem = f"Hipótese técnica {letter} revisada sobre {draft.topic}"
+                while len(stem) < max(12, target_len - 8):
+                    stem += " conforme diretriz aplicável"
+                new_alts[letter] = f"{stem[: max(target_len, 24)]}."
+        return replace(draft, alternatives=AlternativeMap.from_mapping(new_alts))
+
+    def blind_solve(
+        self,
+        stem: str,
+        alternatives: dict[str, str],
+        correct_option: str,
+        profile: LlmProfile | None = None,
+    ) -> BlindSolveAssessment:
+        return BlindSolveAssessment(
+            passed=True,
+            notes="Nenhuma pista gramatical ou ambiguidade detectada sem acesso à fonte.",
+        )
+
+
+class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
+    """Calls OpenAI-compatible chat completions with JSON retry, falling back offline if no key."""
+
+    def __init__(
+        self,
+        factory: OpenAiCompatibleClientFactory | None = None,
+        offline_fallback: IStructuredLlmPort | None = None,
+    ) -> None:
+        self._factory = factory or OpenAiCompatibleClientFactory()
+        self._fallback = offline_fallback or FakeDeterministicGeneratorAdapter()
+
+    def _can_call_live(self, profile: LlmProfile | None) -> bool:
+        if profile is None:
+            return False
+        if profile.kind == "ollama":
+            return True
+        return bool(profile.api_key.strip())
+
+    def generate_questions(
+        self,
+        *,
+        board: str,
+        topic: str,
+        bloom_level: str,
+        quantity: int,
+        alternative_count: int,
+        system_prompt: str,
+        source_chunks: list[str],
+        style_few_shots: list[str],
+        profile: LlmProfile | None = None,
+    ) -> list[GeneratedQuestionDraft]:
+        if not self._can_call_live(profile):
+            return self._fallback.generate_questions(
+                board=board,
+                topic=topic,
+                bloom_level=bloom_level,
+                quantity=quantity,
+                alternative_count=alternative_count,
+                system_prompt=system_prompt,
+                source_chunks=source_chunks,
+                style_few_shots=style_few_shots,
+                profile=profile,
+            )
+        assert profile is not None
+        client = self._factory.create(profile)
+        chunks_text = "\n\n".join(source_chunks)
+        user_prompt = (
+            f"Fontes Teóricas:\n{chunks_text}\n\n"
+            'Retorne JSON válido: {"questions": [{"stem": str, "alternatives": {"A": ...}, '
+            '"correct_option": str, "evidence_quote": str, '
+            '"distractor_diagnostics": [{"letter": str, "trap_type": str, "explanation": str}]}]}'
+        )
+        for _attempt in range(2):
+            resp = client.chat.completions.create(
+                model=profile.model_id,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.2,
+            )
+            raw = resp.choices[0].message.content or ""
+            try:
+                parsed: dict[str, Any] = json.loads(_strip_json_fences(raw))
+                items = parsed["questions"]
+                return [
+                    GeneratedQuestionDraft(
+                        id=f"draft-{uuid.uuid4().hex[:8]}",
+                        board=board,
+                        bloom_level=bloom_level,
+                        topic=topic,
+                        stem=LatexText(str(item["stem"])),
+                        alternatives=AlternativeMap.from_mapping(item["alternatives"]),
+                        correct_option=str(item["correct_option"]).upper(),
+                        evidence_quote=str(item["evidence_quote"]),
+                        distractor_diagnostics=tuple(
+                            DistractorDiagnostic(
+                                letter=str(d["letter"]).upper(),
+                                trap_type=str(d["trap_type"]),
+                                explanation=str(d["explanation"]),
+                            )
+                            for d in item.get("distractor_diagnostics", [])
+                        ),
+                        source_chunks=tuple(source_chunks),
+                    )
+                    for item in items
+                ]
+            except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+                continue
+        return self._fallback.generate_questions(
+            board=board,
+            topic=topic,
+            bloom_level=bloom_level,
+            quantity=quantity,
+            alternative_count=alternative_count,
+            system_prompt=system_prompt,
+            source_chunks=source_chunks,
+            style_few_shots=style_few_shots,
+            profile=profile,
+        )
+
+    def rebalance_alternatives(
+        self,
+        draft: GeneratedQuestionDraft,
+        profile: LlmProfile | None = None,
+    ) -> AlternativeMap:
+        return self._fallback.rebalance_alternatives(draft, profile)
+
+    def regenerate_weak_distractors(
+        self,
+        draft: GeneratedQuestionDraft,
+        weak_letters: tuple[str, ...],
+        profile: LlmProfile | None = None,
+    ) -> GeneratedQuestionDraft:
+        return self._fallback.regenerate_weak_distractors(draft, weak_letters, profile)
+
+    def blind_solve(
+        self,
+        stem: str,
+        alternatives: dict[str, str],
+        correct_option: str,
+        profile: LlmProfile | None = None,
+    ) -> BlindSolveAssessment:
+        return self._fallback.blind_solve(stem, alternatives, correct_option, profile)

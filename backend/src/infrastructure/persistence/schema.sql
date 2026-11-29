@@ -42,3 +42,27 @@ CREATE TABLE IF NOT EXISTS extraction_jobs (
   question_count INTEGER NOT NULL,
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS generated_drafts (
+  id TEXT PRIMARY KEY,
+  board TEXT NOT NULL,
+  bloom_level TEXT NOT NULL,
+  topic TEXT NOT NULL,
+  stem TEXT NOT NULL,
+  alternatives_json TEXT NOT NULL,
+  correct_option TEXT NOT NULL,
+  evidence_quote TEXT NOT NULL,
+  diagnostics_json TEXT NOT NULL,
+  source_chunks_json TEXT NOT NULL,
+  audit_report_json TEXT,
+  promoted_question_uid TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);

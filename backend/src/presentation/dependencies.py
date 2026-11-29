@@ -13,16 +13,24 @@ from src.application.use_cases.extraction_use_cases import (
     ListExtractedQuestionsUseCase,
     ManageLlmProfilesUseCase,
 )
+from src.application.use_cases.generation_use_cases import (
+    GenerateAuditedQuestionsUseCase,
+    IngestKnowledgeSourceUseCase,
+    PromoteDraftToQuestionBankUseCase,
+    RegenerateDistractorsUseCase,
+)
 from src.application.use_cases.rag_use_cases import (
     IndexQuestionsForRagUseCase,
     MapSyllabusToQuestionsUseCase,
     RecommendStudyPyramidUseCase,
 )
 from src.domain import IEmbeddingGatewayPort, LlmProfile
+from src.infrastructure.llm.openai_structured_generator import OpenAiCompatibleStructuredGenerator
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleVisionEnricher
 from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
 from src.infrastructure.parsers.pdf_parser import DoclingPdfParserAdapter
 from src.infrastructure.parsers.web_parser import BeautifulSoupWebParser
+from src.infrastructure.persistence.sqlite_knowledge_repository import SqliteKnowledgeRepository
 from src.infrastructure.persistence.sqlite_repositories import (
     SqliteProviderRepository,
     SqliteQuestionRepository,
@@ -45,6 +53,10 @@ class ServiceContainer:
     rag_index: IndexQuestionsForRagUseCase
     rag_match: MapSyllabusToQuestionsUseCase
     rag_recommend: RecommendStudyPyramidUseCase
+    ingest_knowledge: IngestKnowledgeSourceUseCase
+    generate_questions: GenerateAuditedQuestionsUseCase
+    regenerate_distractors: RegenerateDistractorsUseCase
+    promote_draft: PromoteDraftToQuestionBankUseCase
 
 
 def _resolve_embedder() -> IEmbeddingGatewayPort:
@@ -81,11 +93,16 @@ def build_container(
 
     q_repo = SqliteQuestionRepository(resolved_db)
     p_repo = SqliteProviderRepository(resolved_db)
+    k_repo = SqliteKnowledgeRepository(resolved_db)
     ak_parser = PdfAnswerKeyParser()
 
     embedder = _resolve_embedder()
-    vector_store = ChromaVectorStoreAdapter(resolved_chroma)
+    vector_store = ChromaVectorStoreAdapter(resolved_chroma, collection_name="exam_questions")
+    knowledge_vectors = ChromaVectorStoreAdapter(
+        resolved_chroma, collection_name="knowledge_sources"
+    )
     lexical_search = Bm25LexicalSearchAdapter()
+    structured_llm = OpenAiCompatibleStructuredGenerator()
 
     rag_index = IndexQuestionsForRagUseCase(q_repo, embedder, vector_store, lexical_search)
     rag_match = MapSyllabusToQuestionsUseCase(q_repo, embedder, vector_store, lexical_search)
@@ -115,6 +132,14 @@ def build_container(
         rag_index=rag_index,
         rag_match=rag_match,
         rag_recommend=rag_recommend,
+        ingest_knowledge=IngestKnowledgeSourceUseCase(k_repo, embedder, knowledge_vectors),
+        generate_questions=GenerateAuditedQuestionsUseCase(
+            k_repo, q_repo, p_repo, embedder, knowledge_vectors, structured_llm
+        ),
+        regenerate_distractors=RegenerateDistractorsUseCase(k_repo, p_repo, structured_llm),
+        promote_draft=PromoteDraftToQuestionBankUseCase(
+            k_repo, q_repo, on_promoted=rag_index.execute
+        ),
     )
 
 
