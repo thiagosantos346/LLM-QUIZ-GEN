@@ -27,6 +27,14 @@ function Card({ m, selectedForAudit, onAudit }: { m: QuestionMatch } & Pick<Ques
         <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">{q.organ} · {q.role}</span>
         <span className="rounded-full bg-amber-50 px-2.5 py-1 text-amber-800">{STATUS_LABEL[q.status]}</span>
         {q.origin === "generated" && <span className="rounded-full bg-fuchsia-100 px-2.5 py-1 text-fuchsia-800">IA</span>}
+        {m.matchedTopicIds.length >= 2 && (
+          <span
+            data-testid={`pyramid-badge-${q.id}`}
+            className="rounded-full bg-violet-100 px-2.5 py-1 font-semibold text-violet-800"
+          >
+            Pirâmide ({m.matchedTopicIds.length} tópicos)
+          </span>
+        )}
         <span className="ml-auto rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700" title="Aderência multi-tópico">
           Aderência {Math.round(m.adherence * 100)}%
         </span>

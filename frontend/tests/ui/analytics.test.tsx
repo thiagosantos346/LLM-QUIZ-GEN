@@ -62,7 +62,7 @@ describe("UI flow: Estatísticas & Desempenho", () => {
     await user.type(qtyInput, "1");
     await user.click(within(lobby).getByRole("button", { name: /Iniciar Simulado \(Modo Foco\)/ }));
 
-    await user.click(await screen.findByRole("button", { name: "Marcar alternativa C" }));
+    await user.click(await screen.findByRole("button", { name: "Marcar alternativa A" }));
     await user.click(screen.getByRole("button", { name: "Finalizar simulado" }));
     expect(await screen.findByTestId("exam-score")).toHaveTextContent(/^[01]\/1$/);
 

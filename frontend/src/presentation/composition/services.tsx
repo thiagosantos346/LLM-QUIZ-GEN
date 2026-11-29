@@ -28,6 +28,7 @@ import {
   FakeQuestionGeneratorGateway,
   HttpExamQuestionRepository,
   HttpPdfExtractor,
+  HttpRagCuratorGateway,
   InMemoryExamAttemptRepository,
   InMemoryExamQuestionRepository,
   InMemoryProviderConfigRepository,
@@ -52,6 +53,7 @@ export interface AppServices {
   readonly registerNotice: RegisterPublicNoticeUseCase;
   readonly recordAttempt: RecordExamAttemptUseCase;
   readonly analytics: GetPerformanceAnalyticsUseCase;
+  readonly ragCurator: HttpRagCuratorGateway;
 }
 
 /** Composition root: the only place that wires infrastructure into use cases. */
@@ -94,6 +96,7 @@ export function createServices(options: { latencyMs?: number; persist?: boolean;
     registerNotice: new RegisterPublicNoticeUseCase(noticesRepo, extractor),
     recordAttempt: new RecordExamAttemptUseCase(attemptsRepo),
     analytics: new GetPerformanceAnalyticsUseCase(attemptsRepo),
+    ragCurator: new HttpRagCuratorGateway(),
   };
 }
 
