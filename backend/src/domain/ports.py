@@ -7,8 +7,14 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.domain.entities import AnswerKeyEntry, ExtractedQuestion, LlmProfile
-from src.domain.value_objects import AssetReference
+from src.domain.entities import (
+    AnswerKeyEntry,
+    ExtractedQuestion,
+    GeneratedQuestionDraft,
+    KnowledgeSource,
+    LlmProfile,
+)
+from src.domain.value_objects import AlternativeMap, AssetReference
 
 
 @dataclass(frozen=True)
@@ -121,3 +127,72 @@ class ILexicalSearchPort(ABC):
 
     @abstractmethod
     def search_bm25(self, query: str, top_k: int = 10) -> list[LexicalHit]: ...
+
+
+class IKnowledgeSourceRepository(ABC):
+    @abstractmethod
+    def save_source(self, source: KnowledgeSource) -> None: ...
+
+    @abstractmethod
+    def list_sources(self) -> list[KnowledgeSource]: ...
+
+    @abstractmethod
+    def find_source(self, source_id: str) -> KnowledgeSource | None: ...
+
+    @abstractmethod
+    def save_draft(self, draft: GeneratedQuestionDraft) -> None: ...
+
+    @abstractmethod
+    def find_draft(self, draft_id: str) -> GeneratedQuestionDraft | None: ...
+
+    @abstractmethod
+    def list_drafts(self) -> list[GeneratedQuestionDraft]: ...
+
+
+@dataclass(frozen=True)
+class BlindSolveAssessment:
+    passed: bool
+    notes: str
+
+
+class IStructuredLlmPort(ABC):
+    """Port for OpenAI-compatible structured question generation, balancing and blind solving."""
+
+    @abstractmethod
+    def generate_questions(
+        self,
+        *,
+        board: str,
+        topic: str,
+        bloom_level: str,
+        quantity: int,
+        alternative_count: int,
+        system_prompt: str,
+        source_chunks: list[str],
+        style_few_shots: list[str],
+        profile: LlmProfile | None = None,
+    ) -> list[GeneratedQuestionDraft]: ...
+
+    @abstractmethod
+    def rebalance_alternatives(
+        self,
+        draft: GeneratedQuestionDraft,
+        profile: LlmProfile | None = None,
+    ) -> AlternativeMap: ...
+
+    @abstractmethod
+    def regenerate_weak_distractors(
+        self,
+        draft: GeneratedQuestionDraft,
+        weak_letters: tuple[str, ...],
+        profile: LlmProfile | None = None,
+    ) -> GeneratedQuestionDraft: ...
+
+    @abstractmethod
+    def blind_solve(
+        self,
+        stem: str,
+        alternatives: dict[str, str],
+        correct_option: str,
+        profile: LlmProfile | None = None,
+    ) -> BlindSolveAssessment: ...

@@ -124,3 +124,86 @@ class IndexSyncStatus:
     indexed_vectors: int
     pending_count: int
     embedding_model: str
+
+
+@dataclass(frozen=True)
+class KnowledgeSource:
+    """Theoretical study material or normative text used for grounded generation."""
+
+    id: str
+    title: str
+    content: str
+    source_type: Literal["text", "pdf"] = "text"
+    created_at: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.id.strip():
+            raise ValueError("KnowledgeSource id is required.")
+        if not self.title.strip():
+            raise ValueError("KnowledgeSource title is required.")
+        if not self.content.strip():
+            raise ValueError("KnowledgeSource content cannot be empty.")
+
+
+@dataclass(frozen=True)
+class DistractorDiagnostic:
+    """Diagnostic metadata for an incorrect alternative."""
+
+    letter: str
+    trap_type: str
+    explanation: str
+
+
+@dataclass(frozen=True)
+class AuditFinding:
+    """Single finding emitted by an AuditChain validator."""
+
+    validator: str
+    severity: Literal["info", "warning", "error"]
+    message: str
+    letter: str | None = None
+
+
+@dataclass(frozen=True)
+class AuditReport:
+    """Aggregated psychometric and factual quality report for a generated draft."""
+
+    approved: bool
+    evidence_valid: bool
+    length_ratio: float
+    length_bias_detected: bool
+    blind_solver_passed: bool
+    blind_solver_notes: str
+    findings: tuple[AuditFinding, ...] = ()
+
+    @property
+    def weak_distractor_letters(self) -> tuple[str, ...]:
+        letters: list[str] = []
+        for f in self.findings:
+            if f.letter and f.letter not in letters:
+                letters.append(f.letter)
+        return tuple(letters)
+
+
+@dataclass(frozen=True)
+class GeneratedQuestionDraft:
+    """Structured generated item draft awaiting or passing quality audit."""
+
+    id: str
+    board: str
+    bloom_level: str
+    topic: str
+    stem: LatexText
+    alternatives: AlternativeMap
+    correct_option: str
+    evidence_quote: str
+    distractor_diagnostics: tuple[DistractorDiagnostic, ...]
+    source_chunks: tuple[str, ...] = ()
+    audit_report: AuditReport | None = None
+    promoted_question_uid: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.id.strip():
+            raise ValueError("Draft id is required.")
+        if self.correct_option not in self.alternatives.to_dict():
+            raise ValueError("correct_option must exist in alternatives.")
