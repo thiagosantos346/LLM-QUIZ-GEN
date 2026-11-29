@@ -26,6 +26,8 @@ import type { IQuestionRepository, ISyllabusRepository } from "@/domain";
 import {
   FakePdfExtractor,
   FakeQuestionGeneratorGateway,
+  HttpExamQuestionRepository,
+  HttpPdfExtractor,
   InMemoryExamAttemptRepository,
   InMemoryExamQuestionRepository,
   InMemoryProviderConfigRepository,
@@ -53,10 +55,14 @@ export interface AppServices {
 }
 
 /** Composition root: the only place that wires infrastructure into use cases. */
-export function createServices(options: { latencyMs?: number; persist?: boolean } = {}): AppServices {
+export function createServices(options: { latencyMs?: number; persist?: boolean; useHttp?: boolean } = {}): AppServices {
   const latency = options.latencyMs;
   const persist = options.persist ?? (typeof options.latencyMs === "undefined");
-  const questions = new InMemoryExamQuestionRepository(undefined, { latencyMs: latency });
+  const useHttp = options.useHttp ?? (typeof options.latencyMs === "undefined");
+  const inMemoryQuestions = new InMemoryExamQuestionRepository(undefined, { latencyMs: latency });
+  const questions: IQuestionRepository = useHttp
+    ? new HttpExamQuestionRepository({ fallback: inMemoryQuestions })
+    : inMemoryQuestions;
   const syllabus = new InMemorySyllabusRepository(undefined, latency ?? 80);
   const providers = new ManageProviderProfilesUseCase(
     new InMemoryProviderConfigRepository(undefined, { latencyMs: latency })
@@ -77,7 +83,10 @@ export function createServices(options: { latencyMs?: number; persist?: boolean 
     generate: new GenerateStyledQuestionsUseCase(gateway, questions, syllabus, styles),
     audit,
     approve: new ApproveGeneratedQuestionUseCase(audit, questions),
-    importPdf: new ImportExamPdfMockUseCase(new FakePdfExtractor(latency ?? 300), questions),
+    importPdf: new ImportExamPdfMockUseCase(
+      useHttp ? new HttpPdfExtractor() : new FakePdfExtractor(latency ?? 300),
+      questions
+    ),
     buildExam: new BuildMockExamUseCase(questions, syllabus),
     exam: new RunMockExamSessionUseCase(questions, gateway),
     extractor,
