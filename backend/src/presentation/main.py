@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""FastAPI application entrypoint (port 8000)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from src.presentation.api.v1.routes_extractions import router as extractions_router
+from src.presentation.api.v1.routes_providers import router as providers_router
+from src.presentation.api.v1.routes_questions import router as questions_router
+from src.presentation.dependencies import ServiceContainer, build_container, set_container
+
+
+def create_app(container: ServiceContainer | None = None) -> FastAPI:
+    resolved = container or build_container()
+    set_container(resolved)
+    resolved.assets_dir.mkdir(parents=True, exist_ok=True)
+
+    app = FastAPI(
+        title="Exam Engine Backend",
+        version="0.1.0",
+        description="Agnostic exam & answer-key extraction API",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.mount(
+        "/assets",
+        StaticFiles(directory=str(Path(resolved.assets_dir))),
+        name="assets",
+    )
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app.include_router(extractions_router)
+    app.include_router(questions_router)
+    app.include_router(providers_router)
+    return app
+
+
+app = create_app()

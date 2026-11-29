@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
-import fitz
+import pymupdf
 
 from src.domain import AnswerKeyEntry, AnswerKeyStatus, IAnswerKeyParserPort
 
@@ -65,7 +66,7 @@ class PdfAnswerKeyParser(IAnswerKeyParserPort):
         return entries
 
     def parse_pdf_bytes(self, pdf_bytes: bytes) -> dict[int, AnswerKeyEntry]:
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        doc: Any = pymupdf.open(stream=pdf_bytes, filetype="pdf")  # type: ignore[no-untyped-call]
         try:
             text = "\n".join(page.get_text("text") for page in doc)
         finally:

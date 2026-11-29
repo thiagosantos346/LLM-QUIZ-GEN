@@ -51,7 +51,7 @@ explicit_package_bases = true
 mypy_path = "."
 
 [[tool.mypy.overrides]]
-module = ["fitz.*", "pytest_bdd.*", "docling.*"]
+module = ["fitz.*", "pymupdf.*", "pytest_bdd.*", "docling.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
