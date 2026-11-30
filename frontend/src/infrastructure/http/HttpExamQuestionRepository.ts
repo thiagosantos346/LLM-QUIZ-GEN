@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import {
+  ALTERNATIVE_LETTERS,
   AlternativeSet,
   ExamQuestion,
   type AlternativeLetter,
@@ -11,7 +12,7 @@ import {
 import type { IExamPdfExtractor, PdfExtractionProgress } from "@/application";
 import { FakePdfExtractor } from "../gateways/FakePdfExtractor";
 import { InMemoryExamQuestionRepository } from "../repositories/InMemoryRepositories";
-import { ApiHttpError, readApiErrorDetail, resolveDefaultBaseUrl } from "./apiClient";
+import { ApiHttpError, readApiErrorDetail, resolveDefaultBaseUrl, resolveFetch } from "./apiClient";
 
 export interface BackendQuestionDto {
   readonly uid: string;
@@ -47,16 +48,69 @@ export function normalizeAssetUrl(url: string): string {
   return url.startsWith("/") ? url : `/assets/${url}`;
 }
 
-export function mapBackendQuestion(dto: BackendQuestionDto, _baseUrl: string): ExamQuestion {
-  const letters = Object.keys(dto.alternatives).sort() as AlternativeLetter[];
-  const alternatives = AlternativeSet.create(
-    letters.map((letter) => ({ letter, text: dto.alternatives[letter] ?? "" }))
-  );
+function sanitizeLatexForDomain(raw: string): string {
+  const masked = raw.replace(/\\\$/g, "\\\u0000").replace(/R\$(?=\s?\d)/g, "R\u0000");
+  const blockCount = (masked.match(/\$\$/g) ?? []).length;
+  let safe = raw;
+  if (blockCount % 2 !== 0) {
+    safe = safe.replace(/\$\$/g, "\\$\\$");
+  }
+  const maskedSingle = safe
+    .replace(/\\\$/g, "\\\u0000")
+    .replace(/R\$(?=\s?\d)/g, "R\u0000")
+    .replace(/\$\$/g, "");
+  if ((maskedSingle.match(/\$/g) ?? []).length % 2 !== 0) {
+    safe = safe.replace(/(?<!\\)\$(?!\$)/g, "\\$");
+  }
+  return safe;
+}
+
+export function mapBackendQuestion(dto: BackendQuestionDto): ExamQuestion {
+  const validLetters = new Set<string>(ALTERNATIVE_LETTERS);
+  const rawEntries: Array<{ letter: AlternativeLetter; text: string }> = [];
+  const seenTexts = new Set<string>();
+
+  for (const key of Object.keys(dto.alternatives ?? {}).sort()) {
+    const upper = key.trim().toUpperCase();
+    if (!validLetters.has(upper)) continue;
+    const text = sanitizeLatexForDomain((dto.alternatives[key] ?? "").trim());
+    if (!text) continue;
+    const norm = text.toLowerCase().replace(/\s+/g, " ");
+    if (seenTexts.has(norm)) continue;
+    seenTexts.add(norm);
+    rawEntries.push({ letter: upper as AlternativeLetter, text });
+  }
+
+  let incompleteWarning: string | undefined;
+  if (rawEntries.length < 2) {
+    incompleteWarning =
+      "Alternativas incompletas na extração original — revise o PDF ou reimporte a prova.";
+    const used = new Set<string>(rawEntries.map((e) => e.letter));
+    for (const fallbackLetter of ALTERNATIVE_LETTERS) {
+      if (rawEntries.length >= 2) break;
+      if (used.has(fallbackLetter)) continue;
+      used.add(fallbackLetter);
+      rawEntries.push({
+        letter: fallbackLetter,
+        text: `(Alternativa ${fallbackLetter} não extraída — revise o PDF original)`,
+      });
+    }
+  }
+
+  const alternatives = AlternativeSet.create(rawEntries);
+  const normalizedAnswer = dto.answer?.trim().toUpperCase() as AlternativeLetter | undefined;
   const answer = (
-    dto.answer && alternatives.has(dto.answer as AlternativeLetter)
-      ? dto.answer
-      : letters[0]
+    normalizedAnswer && alternatives.has(normalizedAnswer)
+      ? normalizedAnswer
+      : rawEntries[0]!.letter
   ) as AlternativeLetter;
+
+  const statement = sanitizeLatexForDomain(
+    (dto.statement ?? "").trim() || "(Enunciado não extraído — revise o PDF original)"
+  );
+  const explanationParts = [dto.visual_description, incompleteWarning].filter(
+    (part): part is string => Boolean(part && part.trim())
+  );
 
   return ExamQuestion.create({
     id: dto.uid,
@@ -67,16 +121,16 @@ export function mapBackendQuestion(dto: BackendQuestionDto, _baseUrl: string): E
     discipline: "Extraída (PDF/Web)",
     topicIds: [],
     associatedText: dto.associated_text ?? undefined,
-    statement: dto.statement,
-    images: dto.assets.map((a) => ({
+    statement,
+    images: (dto.assets ?? []).map((a) => ({
       src: normalizeAssetUrl(a.url),
       alt: a.alt_text ?? dto.visual_description ?? `Figura ${a.filename}`,
     })),
     alternatives,
     answer,
-    status: STATUS_MAP[dto.status] ?? "extracted",
+    status: incompleteWarning ? "extracted" : (STATUS_MAP[dto.status] ?? "extracted"),
     origin: "real",
-    explanation: dto.visual_description ?? undefined,
+    explanation: explanationParts.length > 0 ? explanationParts.join(" · ") : undefined,
   });
 }
 
@@ -99,8 +153,7 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
 
   constructor(options: HttpRepositoryOptions = {}) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
-    const rawFetch = options.fetchImpl ?? globalThis.fetch;
-    this.fetchFn = (...args) => rawFetch(...args);
+    this.fetchFn = resolveFetch(options.fetchImpl);
     this.fallback = options.fallback ?? new InMemoryExamQuestionRepository([]);
   }
 
@@ -119,14 +172,24 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
   async findById(id: string): Promise<ExamQuestion | null> {
     const local = await this.fallback.findById(id);
     if (local) return local;
+    const url = `${this.baseUrl}/api/v1/questions/${encodeURIComponent(id)}`;
+    let resp: Response;
     try {
-      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/questions/${encodeURIComponent(id)}`);
+      resp = await this.fetchFn(url);
       this.offline = false;
-      if (!resp.ok) return null;
-      const dto = (await resp.json()) as BackendQuestionDto;
-      return mapBackendQuestion(dto, this.baseUrl);
-    } catch {
+    } catch (err) {
       this.offline = true;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.apiError = `Falha de rede em ${url}: ${msg}`;
+      return null;
+    }
+    if (!resp.ok) return null;
+    try {
+      const dto = (await resp.json()) as BackendQuestionDto;
+      return mapBackendQuestion(dto);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.apiError = `Erro ao processar resposta de ${url}: ${msg}`;
       return null;
     }
   }
@@ -153,10 +216,18 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
     }
     try {
       const dtos = (await resp.json()) as BackendQuestionDto[];
+      let skipped = 0;
       for (const dto of dtos) {
-        await this.fallback.save(mapBackendQuestion(dto, this.baseUrl));
+        try {
+          await this.fallback.save(mapBackendQuestion(dto));
+        } catch {
+          skipped += 1;
+        }
       }
-      this.apiError = null;
+      this.apiError =
+        skipped > 0
+          ? `Aviso: ${skipped} questão(ões) de ${url} não puderam ser carregadas por formato inválido.`
+          : null;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.apiError = `Erro ao processar resposta de ${url}: ${msg}`;
@@ -190,8 +261,7 @@ export class HttpPdfExtractor implements IExamPdfExtractor {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch; fallback?: FakePdfExtractor } = {}) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
-    const rawFetch = options.fetchImpl ?? globalThis.fetch;
-    this.fetchFn = (...args) => rawFetch(...args);
+    this.fetchFn = resolveFetch(options.fetchImpl);
     this.fallback = options.fallback ?? new FakePdfExtractor();
   }
 
@@ -222,7 +292,7 @@ export class HttpPdfExtractor implements IExamPdfExtractor {
       onProgress({ percent: 85, stage: "Processando questões extraídas" });
       const data = (await resp.json()) as { questions: BackendQuestionDto[] };
       onProgress({ percent: 100, stage: "Concluído" });
-      return data.questions.map((dto) => mapBackendQuestion(dto, this.baseUrl));
+      return data.questions.map((dto) => mapBackendQuestion(dto));
     } catch {
       return this.fallback.extract(file.name, onProgress);
     }

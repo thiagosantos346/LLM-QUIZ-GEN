@@ -20,6 +20,13 @@ export interface HealthProbeResult {
   readonly error?: string;
 }
 
+export function resolveFetch(fetchImpl?: typeof fetch): typeof fetch {
+  if (fetchImpl && fetchImpl !== globalThis.fetch) {
+    return fetchImpl;
+  }
+  return (...args: Parameters<typeof fetch>) => globalThis.fetch(...args);
+}
+
 export function resolveDefaultBaseUrl(explicit?: string): string {
   if (explicit !== undefined) {
     return explicit.replace(/\/+$/, "");
@@ -43,9 +50,10 @@ export async function readApiErrorDetail(resp: Response): Promise<string> {
 
 export async function checkBackendHealthDetailed(
   baseUrl = resolveDefaultBaseUrl(),
-  fetchImpl: typeof fetch = globalThis.fetch,
+  fetchImpl?: typeof fetch,
   options: { timeoutMs?: number; retries?: number } = {}
 ): Promise<HealthProbeResult> {
+  const safeFetch = resolveFetch(fetchImpl);
   const timeoutMs = options.timeoutMs ?? 3000;
   const retries = options.retries ?? 2;
   const url = `${baseUrl}/health`;
@@ -57,7 +65,7 @@ export async function checkBackendHealthDetailed(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const resp = await fetchImpl(url, { signal: controller.signal });
+      const resp = await safeFetch(url, { signal: controller.signal });
       lastStatus = resp.status;
       if (resp.ok) {
         return {
@@ -85,7 +93,7 @@ export async function checkBackendHealthDetailed(
 
 export async function checkBackendHealth(
   baseUrl = resolveDefaultBaseUrl(),
-  fetchImpl: typeof fetch = globalThis.fetch,
+  fetchImpl?: typeof fetch,
   options: { timeoutMs?: number; retries?: number } = {}
 ): Promise<boolean> {
   const res = await checkBackendHealthDetailed(baseUrl, fetchImpl, options);

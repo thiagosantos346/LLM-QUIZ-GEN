@@ -8,7 +8,7 @@ import {
   type IExamAttemptRepository,
   type IPublicNoticeRepository,
 } from "@/domain";
-import { ApiHttpError, readApiErrorDetail, resolveDefaultBaseUrl } from "./apiClient";
+import { ApiHttpError, readApiErrorDetail, resolveDefaultBaseUrl, resolveFetch } from "./apiClient";
 
 interface PlainNode {
   readonly id: string;
@@ -90,8 +90,7 @@ export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
-    const rawFetch = options.fetchImpl ?? globalThis.fetch;
-    this.fetchFn = (...args) => rawFetch(...args);
+    this.fetchFn = resolveFetch(options.fetchImpl);
   }
 
   get isOffline(): boolean {
@@ -154,8 +153,10 @@ export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
 
   async save(notice: PublicNotice): Promise<void> {
     this.cache.set(notice.id, notice);
+    const url = `${this.baseUrl}/api/v1/public-notices`;
+    let resp: Response;
     try {
-      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/public-notices`, {
+      resp = await this.fetchFn(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -166,10 +167,19 @@ export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
           created_at: notice.createdAt,
         }),
       });
-      this.offline = !resp.ok;
-    } catch {
+      this.offline = false;
+    } catch (err) {
       this.offline = true;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.apiError = `Falha de rede em ${url}: ${msg}`;
+      return;
     }
+    if (!resp.ok) {
+      const detail = await readApiErrorDetail(resp);
+      this.apiError = new ApiHttpError(url, resp.status, detail).message;
+      return;
+    }
+    this.apiError = null;
   }
 
   async remove(id: string): Promise<void> {
@@ -191,8 +201,7 @@ export class HttpExamAttemptRepository implements IExamAttemptRepository {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
-    const rawFetch = options.fetchImpl ?? globalThis.fetch;
-    this.fetchFn = (...args) => rawFetch(...args);
+    this.fetchFn = resolveFetch(options.fetchImpl);
   }
 
   async list(editalId?: string): Promise<readonly ExamAttemptRecord[]> {
@@ -269,8 +278,7 @@ export class HttpBatchExtractor {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch; pollIntervalMs?: number } = {}) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
-    const rawFetch = options.fetchImpl ?? globalThis.fetch;
-    this.fetchFn = (...args) => rawFetch(...args);
+    this.fetchFn = resolveFetch(options.fetchImpl);
     this.pollIntervalMs = options.pollIntervalMs ?? 600;
   }
 

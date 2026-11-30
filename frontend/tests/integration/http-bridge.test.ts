@@ -3,14 +3,21 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   checkBackendHealth,
+  checkBackendHealthDetailed,
   FakePdfExtractor,
   HttpBatchExtractor,
+  HttpExamAttemptRepository,
   HttpExamQuestionRepository,
+  HttpLocalLlmGateway,
   HttpPdfExtractor,
+  HttpProviderConfigRepository,
+  HttpPublicNoticeRepository,
+  HttpRagCuratorGateway,
   InMemoryExamQuestionRepository,
   normalizeAssetUrl,
   type BackendQuestionDto,
 } from "@/infrastructure";
+import { PublicNotice } from "@/domain";
 import { seedQuestions } from "../fixtures/seed";
 
 const sampleDto: BackendQuestionDto = {
@@ -211,5 +218,120 @@ describe("HttpExamQuestionRepository & HttpPdfExtractor", () => {
       { timeoutMs: 100, retries: 1 }
     );
     expect(downHealth).toBe(false);
+  });
+
+  it("never triggers browser Window.fetch Illegal invocation across HTTP adapters and health probe", async () => {
+    const originalFetch = globalThis.fetch;
+    const strictBrowserFetch = function (this: unknown, input: RequestInfo | URL): Promise<Response> {
+      if (this !== globalThis) {
+        throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+      }
+      const url = String(input);
+      if (url.endsWith("/health")) {
+        return Promise.resolve(new Response(JSON.stringify({ status: "ok" }), { status: 200 }));
+      }
+      if (url.includes("/local-llm/status")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              online: false,
+              endpoint: "http://127.0.0.1:11434",
+              vram_total_mb: 4096,
+              vram_used_mb: 0,
+              loaded_models: [],
+              installed_models: [],
+              presets: [],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify([]), { status: 200 }));
+    } as unknown as typeof fetch;
+
+    globalThis.fetch = strictBrowserFetch;
+    try {
+      const probe = await checkBackendHealthDetailed("http://127.0.0.1:8000", undefined, {
+        timeoutMs: 500,
+        retries: 0,
+      });
+      expect(probe.ok).toBe(true);
+      expect(probe.error).toBeUndefined();
+
+      const qRepo = new HttpExamQuestionRepository({ baseUrl: "http://127.0.0.1:8000" });
+      await qRepo.list();
+      expect(qRepo.isOffline).toBe(false);
+      expect(qRepo.lastApiError).toBeNull();
+
+      const nRepo = new HttpPublicNoticeRepository({ baseUrl: "http://127.0.0.1:8000" });
+      await nRepo.list();
+      expect(nRepo.isOffline).toBe(false);
+
+      const aRepo = new HttpExamAttemptRepository({ baseUrl: "http://127.0.0.1:8000" });
+      expect(await aRepo.list()).toEqual([]);
+
+      const pRepo = new HttpProviderConfigRepository({ baseUrl: "http://127.0.0.1:8000" });
+      expect(await pRepo.list()).toBeDefined();
+
+      const localLlm = new HttpLocalLlmGateway({ baseUrl: "http://127.0.0.1:8000" });
+      const status = await localLlm.getStatus();
+      expect(status.endpoint).toBe("http://127.0.0.1:11434");
+
+      const rag = new HttpRagCuratorGateway({ baseUrl: "http://127.0.0.1:8000" });
+      const map = await rag.matchSyllabus([{ topic_id: "t1", title: "SQL" }]);
+      expect(map).toBeInstanceOf(Map);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("defensively hydrates legacy questions with <2 alternatives or unbalanced $ without failing", async () => {
+    const legacyZeroAlts: BackendQuestionDto = {
+      ...sampleDto,
+      uid: "legacy-q1",
+      statement: "Custo total de $ 500 sem fechar cifrão.",
+      alternatives: {},
+      answer: null,
+    };
+    const legacyOneAlt: BackendQuestionDto = {
+      ...sampleDto,
+      uid: "legacy-q2",
+      alternatives: { A: "Única alternativa extraída" },
+      answer: "A",
+    };
+
+    const repo = new HttpExamQuestionRepository({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: vi.fn(
+        async () => new Response(JSON.stringify([legacyZeroAlts, legacyOneAlt]), { status: 200 })
+      ) as unknown as typeof fetch,
+      fallback: new InMemoryExamQuestionRepository([], { latencyMs: 0 }),
+    });
+
+    const list = await repo.list();
+    expect(repo.isOffline).toBe(false);
+    expect(repo.lastApiError).toBeNull();
+    expect(list).toHaveLength(2);
+    expect(list[0]?.alternatives.items.length).toBe(2);
+    expect(list[1]?.alternatives.items.length).toBe(2);
+  });
+
+  it("does not mark HttpPublicNoticeRepository offline on HTTP 422 save errors", async () => {
+    const repo = new HttpPublicNoticeRepository({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: vi.fn(
+        async () => new Response(JSON.stringify({ detail: "Payload inválido" }), { status: 422 })
+      ) as unknown as typeof fetch,
+    });
+    const notice = PublicNotice.create({
+      id: "edital-1",
+      title: "TCE-GO",
+      rawText: "1. Engenharia de Software",
+      extractedNodes: [],
+      createdAt: "2026-11-30T18:00:00Z",
+    });
+    await repo.save(notice);
+    expect(repo.isOffline).toBe(false);
+    expect(repo.lastApiError).toContain("HTTP 422");
   });
 });

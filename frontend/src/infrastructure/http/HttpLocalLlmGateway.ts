@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { resolveDefaultBaseUrl } from "./apiClient";
+import { resolveDefaultBaseUrl, resolveFetch } from "./apiClient";
 
 export type LocalPipelineRoleId = "embeddings" | "generation" | "blind_solver" | "vision_enricher";
 
@@ -116,8 +116,7 @@ export class HttpLocalLlmGateway implements ILocalLlmGateway {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
-    const rawFetch = options.fetchImpl ?? globalThis.fetch;
-    this.fetchFn = (...args) => rawFetch(...args);
+    this.fetchFn = resolveFetch(options.fetchImpl);
   }
 
   async getStatus(): Promise<LocalRuntimeStatusDto> {

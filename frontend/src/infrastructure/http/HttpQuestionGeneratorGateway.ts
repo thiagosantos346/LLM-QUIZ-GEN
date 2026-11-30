@@ -14,7 +14,7 @@ import {
 } from "@/domain";
 import { FakeQuestionGeneratorGateway } from "../gateways/FakeQuestionGeneratorGateway";
 import { InMemoryProviderConfigRepository } from "../repositories/InMemoryRepositories";
-import { resolveDefaultBaseUrl } from "./apiClient";
+import { resolveDefaultBaseUrl, resolveFetch } from "./apiClient";
 
 export interface BackendDraftDto {
   readonly id: string;
@@ -87,8 +87,7 @@ export class HttpQuestionGeneratorGateway implements IQuestionGeneratorGateway {
     } = {}
   ) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
-    const rawFetch = options.fetchImpl ?? globalThis.fetch;
-    this.fetchFn = (...args) => rawFetch(...args);
+    this.fetchFn = resolveFetch(options.fetchImpl);
     this.fallback = options.fallback ?? new FakeQuestionGeneratorGateway();
   }
 
@@ -179,8 +178,7 @@ export class HttpProviderConfigRepository implements IProviderConfigRepository {
     } = {}
   ) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
-    const rawFetch = options.fetchImpl ?? globalThis.fetch;
-    this.fetchFn = (...args) => rawFetch(...args);
+    this.fetchFn = resolveFetch(options.fetchImpl);
     this.fallback = options.fallback ?? new InMemoryProviderConfigRepository();
   }
 
@@ -223,7 +221,7 @@ export class HttpProviderConfigRepository implements IProviderConfigRepository {
           base_url: profile.baseUrl,
           api_key: profile.apiKey,
           model_id: profile.modelId,
-          role: "vision_enricher",
+          role: profile.role,
           is_active: false,
         }),
       });
