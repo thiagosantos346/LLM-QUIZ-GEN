@@ -10,12 +10,64 @@ from dataclasses import dataclass
 _MASK = "\x00"
 _ESCAPED_DOLLAR_RE = re.compile(r"\\\$")
 _BRL_CURRENCY_RE = re.compile(r"R\$(?=\s?\d)")
+_SHELL_VAR_RE = re.compile(r"\$[A-Z_][A-Z0-9_]{1,}\b")
+_BLOCK_MATH_RE = re.compile(r"\$\$(.+?)\$\$", re.DOTALL)
+_INLINE_MATH_RE = re.compile(r"\$([^$\n]+?)\$")
 _VALID_KEYS = frozenset({"A", "B", "C", "D", "E"})
 
 
 def _mask_non_math(raw: str) -> str:
     masked = _ESCAPED_DOLLAR_RE.sub(f"\\{_MASK}", raw)
     return _BRL_CURRENCY_RE.sub(f"R{_MASK}", masked)
+
+
+def sanitize_latex_text(raw: str) -> str:
+    """
+    Deterministically preserves valid $$...$$ and single-line $...$ math delimiters
+    while escaping stray/unbalanced `$`, `$PATH` shell variables, and keeping `R$`.
+    Never raises ValueError.
+    """
+    tokens: list[tuple[int, int, str]] = []
+    # Protect already-escaped \$ and R$ currency
+    protected = [False] * len(raw)
+    for m in _ESCAPED_DOLLAR_RE.finditer(raw):
+        for i in range(m.start(), m.end()):
+            protected[i] = True
+    for m in _BRL_CURRENCY_RE.finditer(raw):
+        for i in range(m.start(), m.end()):
+            protected[i] = True
+
+    masked = _mask_non_math(raw)
+
+    # Protect valid $$...$$ blocks
+    for m in _BLOCK_MATH_RE.finditer(masked):
+        if not any(protected[i] for i in range(m.start(), m.end())) and m.group(1).strip():
+            tokens.append((m.start(), m.end(), raw[m.start() : m.end()]))
+            for i in range(m.start(), m.end()):
+                protected[i] = True
+
+    # Protect valid inline $...$ spans (must not be a bare $VAR like $PATH without closing math)
+    for m in _INLINE_MATH_RE.finditer(masked):
+        if any(protected[i] for i in range(m.start(), m.end())):
+            continue
+        inner = m.group(1)
+        if not inner.strip() or inner.startswith(" ") or inner.endswith(" "):
+            continue
+        # If there's a shell var inside without math operators, don't treat as math
+        if _SHELL_VAR_RE.match(m.group(0).split()[0]) and "=" not in inner and "\\" not in inner:
+            continue
+        tokens.append((m.start(), m.end(), raw[m.start() : m.end()]))
+        for i in range(m.start(), m.end()):
+            protected[i] = True
+
+    # Escape any remaining un-protected '$'
+    out: list[str] = []
+    for idx, ch in enumerate(raw):
+        if ch == "$" and not protected[idx]:
+            out.append(r"\$")
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 @dataclass(frozen=True)
@@ -34,17 +86,12 @@ class BoardMetadata:
 
 @dataclass(frozen=True)
 class LatexText:
-    """Text that may contain inline ($...$) or block ($$...$$) LaTeX without breaking R$."""
+    """Text with inline ($..$) or block ($$..$$) LaTeX; sanitizes stray $ without failing."""
 
     raw: str
 
     def __post_init__(self) -> None:
-        masked = _mask_non_math(self.raw)
-        if masked.count("$$") % 2 != 0:
-            raise ValueError("Unbalanced $$ LaTeX delimiter.")
-        without_blocks = masked.replace("$$", "")
-        if without_blocks.count("$") % 2 != 0:
-            raise ValueError("Unbalanced $ LaTeX delimiter.")
+        object.__setattr__(self, "raw", sanitize_latex_text(self.raw))
 
     @property
     def has_formula(self) -> bool:

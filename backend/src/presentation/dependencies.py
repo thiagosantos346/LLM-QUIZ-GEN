@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.application.services.batch_job_manager import BatchJobManager
 from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
 from src.application.use_cases.extraction_use_cases import (
     ExtractExamFromPdfUseCase,
@@ -63,6 +64,7 @@ class ServiceContainer:
     regenerate_distractors: RegenerateDistractorsUseCase
     promote_draft: PromoteDraftToQuestionBankUseCase
     batch_ingest: BatchExamIngestionUseCase
+    job_manager: BatchJobManager
     notices_repo: SqlitePublicNoticeRepository
     attempts_repo: SqliteExamAttemptRepository
 
@@ -130,6 +132,7 @@ def build_container(
         on_saved=rag_index.execute,
     )
     ingest_knowledge_uc = IngestKnowledgeSourceUseCase(k_repo, embedder, knowledge_vectors)
+    job_manager = BatchJobManager()
 
     return ServiceContainer(
         assets_dir=resolved_assets,
@@ -159,7 +162,9 @@ def build_container(
             questions=q_repo,
             ingest_knowledge=ingest_knowledge_uc,
             on_completed=rag_index.execute,
+            on_orphan_key=job_manager.register_orphan_key,
         ),
+        job_manager=job_manager,
         notices_repo=notices_repo,
         attempts_repo=attempts_repo,
     )

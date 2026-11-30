@@ -22,12 +22,19 @@ from src.infrastructure.persistence.sqlite_repositories import (
 )
 
 
-def test_latex_text_preserves_brl_currency_and_validates_delimiters() -> None:
+def test_latex_text_preserves_brl_currency_and_sanitizes_unbalanced() -> None:
     text = LatexText("Salário de R$ 1.500,00 com juros $i = 2\\%$ resulta em R$1.530,00.")
     assert text.has_formula is True
     assert LatexText("Valor líquido de R$ 250,00.").has_formula is False
-    with pytest.raises(ValueError, match="Unbalanced"):
-        LatexText("Fórmula quebrada $x^2")
+
+    unbalanced = LatexText("Variável $PATH, regex a$ e fórmula quebrada $x^2")
+    assert unbalanced.raw.count(r"\$") >= 3
+    assert unbalanced.has_formula is False
+
+    mixed = LatexText("Use $PATH e calcule $$x^2 + y^2$$ com R$ 100,00.")
+    assert mixed.has_formula is True
+    assert "$$x^2 + y^2$$" in mixed.raw
+    assert r"\$PATH" in mixed.raw
 
 
 def test_alternative_map_validates_keys_and_non_empty() -> None:

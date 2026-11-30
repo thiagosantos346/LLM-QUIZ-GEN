@@ -59,8 +59,13 @@ def upload_four_mixed_pdfs(client: TestClient) -> dict[str, Any]:
             ("files", ("prova_fgv_2025.pdf", fgv_exam, "application/pdf")),
         ],
     )
-    assert resp.status_code == 200
-    return dict(resp.json())
+    assert resp.status_code == 202
+    job_id = resp.json()["job_id"]
+    job_resp = client.get(f"/api/v1/extractions/jobs/{job_id}")
+    assert job_resp.status_code == 200
+    job = job_resp.json()
+    assert job["status"] == "completed"
+    return dict(job["report"])
 
 
 @then(
