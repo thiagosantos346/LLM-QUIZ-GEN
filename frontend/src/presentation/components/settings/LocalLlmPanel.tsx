@@ -28,8 +28,7 @@ export function LocalLlmPanel({ profiles, onChanged }: LocalLlmPanelProps) {
   const { localLlm, providers } = useServices();
   const [status, setStatus] = useState<LocalRuntimeStatusDto | null>(null);
   const [bindings, setBindings] = useState<Partial<Record<LocalPipelineRoleId, string>>>({});
-  const [pulls, setPulls] = useState<Record<string, ModelPullProgressDto>>({});
-  const [busy, setBusy] = useState(false);
+  const [updates, setUpdates] = useState<Record<string, ModelPullProgressDto>>({});
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
@@ -51,57 +50,39 @@ export function LocalLlmPanel({ profiles, onChanged }: LocalLlmPanelProps) {
     };
   }, [localLlm]);
 
-  const handleStart = async () => {
-    setBusy(true);
+  const activateModelInRole = async (modelName: string, role?: LocalPipelineRoleId) => {
     setError(null);
-    try {
-      const next = await localLlm.startService();
-      setStatus(next);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Falha ao iniciar motor local.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleStop = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await localLlm.stopService();
-      setStatus(next);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Falha ao parar motor local.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePullAndActivate = async (modelName: string) => {
-    setError(null);
-    try {
-      const prog = await localLlm.pullModel(modelName);
-      setPulls((prev) => ({ ...prev, [modelName]: prog }));
-      if (prog.status !== "completed" && prog.status !== "failed") {
-        const latest = await localLlm.getPullProgress(modelName);
-        setPulls((prev) => ({ ...prev, [modelName]: latest }));
+    const ollamaProfile = profiles.find((p) => p.kind === "ollama");
+    if (ollamaProfile) {
+      await providers.update({
+        id: ollamaProfile.id,
+        name: ollamaProfile.name,
+        kind: ollamaProfile.kind,
+        baseUrl: ollamaProfile.baseUrl,
+        apiKey: ollamaProfile.apiKey,
+        modelId: modelName,
+        role: ollamaProfile.role,
+      });
+      if (role) {
+        const updatedBindings = await localLlm.setRoleBinding(role, ollamaProfile.id);
+        setBindings(updatedBindings);
       }
-      const ollamaProfile = profiles.find((p) => p.kind === "ollama");
-      if (ollamaProfile) {
-        await providers.update({
-          id: ollamaProfile.id,
-          name: ollamaProfile.name,
-          kind: ollamaProfile.kind,
-          baseUrl: ollamaProfile.baseUrl,
-          apiKey: ollamaProfile.apiKey,
-          modelId: modelName,
-          role: ollamaProfile.role,
-        });
-        onChanged();
+      onChanged();
+    }
+  };
+
+  const handleUpdateModel = async (modelName: string) => {
+    setError(null);
+    try {
+      const prog = await localLlm.updateModel(modelName);
+      setUpdates((prev) => ({ ...prev, [modelName]: prog }));
+      if (prog.status !== "completed" && prog.status !== "failed") {
+        const latest = await localLlm.getUpdateProgress(modelName);
+        setUpdates((prev) => ({ ...prev, [modelName]: latest }));
       }
       await refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : `Falha ao baixar ${modelName}.`);
+      setError(e instanceof Error ? e.message : `Falha ao atualizar ${modelName}.`);
     }
   };
 
@@ -116,44 +97,42 @@ export function LocalLlmPanel({ profiles, onChanged }: LocalLlmPanelProps) {
   };
 
   if (!status) {
-    return <p className="py-4 text-xs text-slate-500">Consultando telemetria da GPU…</p>;
+    return <p className="py-4 text-xs text-slate-500">Consultando servidor local via HTTP…</p>;
   }
 
   const vramPct = Math.min(
     100,
     Math.round((status.vram_used_mb / Math.max(status.vram_total_mb, 1)) * 100)
   );
-  const statusLabel = status.running
-    ? "Rodando"
-    : status.installed
-      ? "Parado"
-      : "Não instalado";
+  const presetBaseNames = new Set(status.presets.map((p) => p.model_name.split(":")[0]));
+  const extraModels = status.installed_models.filter(
+    (m) => !presetBaseNames.has(m.name.split(":")[0]) && !status.presets.some((p) => p.model_name === m.name)
+  );
+  const hostDisplay = status.endpoint.replace(/^https?:\/\//, "");
 
   return (
     <div className="space-y-5">
       <section className="space-y-3 rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-xs font-semibold text-slate-500">{status.gpu_detected}</p>
+            <p className="text-xs font-semibold text-slate-700">Conexão HTTP com Ollama Externo</p>
             <p className="font-mono text-xs text-slate-500">{status.endpoint}</p>
           </div>
           <span
             data-testid="local-llm-status-badge"
             className={`rounded-full px-3 py-1 text-xs font-semibold ${
-              status.running
-                ? "bg-emerald-100 text-emerald-800"
-                : status.installed
-                  ? "bg-amber-100 text-amber-800"
-                  : "bg-slate-200 text-slate-700"
+              status.online ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
             }`}
           >
-            {statusLabel}
+            {status.online
+              ? `Conectado em ${hostDisplay}`
+              : "Desconectado — execute local-llm/provision.ps1"}
           </span>
         </div>
 
         <div className="space-y-1">
           <div className="flex items-center justify-between text-xs font-medium text-slate-700">
-            <span>VRAM em uso</span>
+            <span>VRAM em uso (GTX 1650)</span>
             <span>
               {status.vram_used_mb} / {status.vram_total_mb} MB ({vramPct}%)
             </span>
@@ -178,27 +157,6 @@ export function LocalLlmPanel({ profiles, onChanged }: LocalLlmPanelProps) {
             </p>
           )}
         </div>
-
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busy || status.running}
-            onClick={() => void handleStart()}
-            className="flex items-center gap-1.5 rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-          >
-            <MaterialIcon name="play_arrow" className="text-base" />
-            Iniciar Motor Local Otimizado
-          </button>
-          <button
-            type="button"
-            disabled={busy || !status.running}
-            onClick={() => void handleStop()}
-            className="flex items-center gap-1.5 rounded-full border border-red-200 px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
-          >
-            <MaterialIcon name="stop_circle" className="text-base" />
-            Parar Motor (Liberar VRAM)
-          </button>
-        </div>
       </section>
 
       <section className="space-y-2">
@@ -207,8 +165,7 @@ export function LocalLlmPanel({ profiles, onChanged }: LocalLlmPanelProps) {
         </h3>
         <div className="grid gap-2.5 sm:grid-cols-2">
           {status.presets.map((preset) => {
-            const installed = status.available_models.includes(preset.model_name);
-            const prog = pulls[preset.model_name];
+            const prog = updates[preset.model_name];
             return (
               <div
                 key={preset.model_name}
@@ -217,13 +174,19 @@ export function LocalLlmPanel({ profiles, onChanged }: LocalLlmPanelProps) {
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-slate-900">{preset.label}</span>
-                    <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[11px] text-indigo-700">
-                      ~{preset.vram_estimate_mb} MB
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        preset.is_installed
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {preset.is_installed ? "Pronto na Máquina" : "Não Provisionado"}
                     </span>
                   </div>
                   <p className="text-slate-600">{preset.description}</p>
                   <p className="text-[11px] text-slate-500">
-                    {preset.size_gb} GB · {preset.speed_hint}
+                    ~{preset.vram_estimate_mb} MB VRAM · {preset.size_gb} GB · {preset.speed_hint}
                   </p>
                 </div>
 
@@ -239,18 +202,72 @@ export function LocalLlmPanel({ profiles, onChanged }: LocalLlmPanelProps) {
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => void handlePullAndActivate(preset.model_name)}
-                  className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                >
-                  {installed ? `Ativar (${preset.model_name})` : `Baixar & Ativar (${preset.model_name})`}
-                </button>
+                <div className="flex flex-wrap gap-1.5">
+                  {preset.is_installed ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void activateModelInRole(preset.model_name, preset.role)}
+                        className="flex-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                        aria-label={`Ativar no Papel (${preset.model_name})`}
+                      >
+                        Ativar no Papel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleUpdateModel(preset.model_name)}
+                        className="flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        aria-label={`Atualizar Modelo (${preset.model_name})`}
+                      >
+                        <MaterialIcon name="refresh" className="text-sm" />
+                        Atualizar Modelo
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleUpdateModel(preset.model_name)}
+                      className="w-full rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                      aria-label={`Baixar / Provisionar (${preset.model_name})`}
+                    >
+                      Baixar / Provisionar
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
         </div>
       </section>
+
+      {extraModels.length > 0 && (
+        <section className="space-y-2 rounded-2xl bg-white p-4 ring-1 ring-slate-200">
+          <h3 className="font-display text-sm font-bold text-slate-800">
+            Outros Modelos Locais Detectados
+          </h3>
+          <ul className="space-y-2">
+            {extraModels.map((m) => (
+              <li
+                key={m.name}
+                className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs"
+              >
+                <div>
+                  <span className="font-mono font-semibold text-slate-800">{m.name}</span>
+                  <span className="ml-2 text-slate-500">{m.size_mb} MB</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void activateModelInRole(m.name, "generation")}
+                  className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
+                  aria-label={`Ativar ${m.name} no Papel`}
+                >
+                  Ativar no Papel
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="space-y-2 rounded-2xl bg-slate-50 p-4 ring-1 ring-slate-200">
         <h3 className="font-display text-sm font-bold text-slate-800">

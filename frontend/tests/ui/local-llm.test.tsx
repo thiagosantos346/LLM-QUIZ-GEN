@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 import { createServices, NotebookApp } from "@/presentation";
 import { seedProviderProfiles, seedQuestions } from "../fixtures/seed";
 
-describe("UI flow: Motor Local (GTX 1650 • 4 GB VRAM) & Roteamento por Papel", () => {
-  it("displays VRAM meter, starts/stops local Ollama, downloads preset and routes roles independently", async () => {
+describe("UI flow: Motor Local Desacoplado (GTX 1650) & Roteamento por Papel", () => {
+  it("shows HTTP connection status, Pronto na Máquina + Atualizar Modelo, extra models, and routes roles", async () => {
     const user = userEvent.setup();
     const services = createServices({
       latencyMs: 0,
@@ -26,23 +26,32 @@ describe("UI flow: Motor Local (GTX 1650 • 4 GB VRAM) & Roteamento por Papel",
     );
 
     expect(await within(dialog).findByTestId("local-llm-status-badge")).toHaveTextContent(
-      "Parado"
+      "Conectado em 127.0.0.1:11434"
     );
     expect(within(dialog).getByRole("progressbar", { name: "VRAM utilizada" })).toHaveAttribute(
       "aria-valuemax",
       "4096"
     );
 
-    // Start optimized local engine
-    await user.click(within(dialog).getByRole("button", { name: /Iniciar Motor Local Otimizado/ }));
-    expect(await within(dialog).findByTestId("local-llm-status-badge")).toHaveTextContent(
-      "Rodando"
-    );
-    expect(within(dialog).getByText(/Na GPU agora: nomic-embed-text/)).toBeInTheDocument();
+    // No process start/stop buttons exist in decoupled architecture
+    expect(
+      within(dialog).queryByRole("button", { name: /Iniciar Motor Local/ })
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: /Parar Motor/ })
+    ).not.toBeInTheDocument();
 
-    // Pull & activate qwen3:4b preset
-    await user.click(within(dialog).getByRole("button", { name: /Baixar & Ativar \(qwen3:4b\)/ }));
-    expect(await within(dialog).findByRole("button", { name: "Ativar (qwen3:4b)" })).toBeInTheDocument();
+    // Installed presets show Pronto na Máquina + Ativar no Papel + Atualizar Modelo
+    expect(within(dialog).getAllByText("Pronto na Máquina")).toHaveLength(2);
+    expect(within(dialog).getAllByText("Não Provisionado")).toHaveLength(2);
+
+    // Update an installed model
+    await user.click(within(dialog).getByRole("button", { name: "Atualizar Modelo (qwen3:4b)" }));
+    expect(await within(dialog).findByText("100%")).toBeInTheDocument();
+
+    // Extra detected model can be activated
+    expect(within(dialog).getByText("llama3.2:3b")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Ativar llama3.2:3b no Papel" }));
 
     // Route Embeddings to Ollama and Generation to Groq simultaneously
     const embSelect = within(dialog).getByRole("combobox", { name: "Embeddings (RAG)" });
@@ -51,11 +60,5 @@ describe("UI flow: Motor Local (GTX 1650 • 4 GB VRAM) & Roteamento por Papel",
     await user.selectOptions(genSelect, "prof-groq");
     expect(embSelect).toHaveValue("prof-ollama");
     expect(genSelect).toHaveValue("prof-groq");
-
-    // Stop local engine to free VRAM
-    await user.click(within(dialog).getByRole("button", { name: /Parar Motor \(Liberar VRAM\)/ }));
-    expect(await within(dialog).findByTestId("local-llm-status-badge")).toHaveTextContent(
-      "Parado"
-    );
   });
 });

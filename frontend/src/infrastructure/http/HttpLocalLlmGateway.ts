@@ -8,6 +8,12 @@ export interface LoadedModelDto {
   readonly size_total_mb: number;
 }
 
+export interface InstalledModelDto {
+  readonly name: string;
+  readonly size_mb: number;
+  readonly modified_at: string;
+}
+
 export interface HardwarePresetDto {
   readonly model_name: string;
   readonly label: string;
@@ -16,17 +22,16 @@ export interface HardwarePresetDto {
   readonly size_gb: number;
   readonly speed_hint: string;
   readonly description: string;
+  readonly is_installed: boolean;
 }
 
 export interface LocalRuntimeStatusDto {
-  readonly installed: boolean;
-  readonly running: boolean;
+  readonly online: boolean;
   readonly endpoint: string;
-  readonly gpu_detected: string;
   readonly vram_total_mb: number;
   readonly vram_used_mb: number;
   readonly loaded_models: readonly LoadedModelDto[];
-  readonly available_models: readonly string[];
+  readonly installed_models: readonly InstalledModelDto[];
   readonly presets: readonly HardwarePresetDto[];
 }
 
@@ -48,6 +53,7 @@ export const FALLBACK_GTX_1650_PRESETS: readonly HardwarePresetDto[] = [
     size_gb: 0.3,
     speed_hint: "Ultra rápido (~15 ms/chunk)",
     description: "Embeddings vetoriais locais com custo zero e ~320 MB de VRAM.",
+    is_installed: false,
   },
   {
     model_name: "qwen3:4b",
@@ -57,6 +63,7 @@ export const FALLBACK_GTX_1650_PRESETS: readonly HardwarePresetDto[] = [
     size_gb: 2.5,
     speed_hint: "Rápido (~35 tok/s na GTX 1650)",
     description: "100% residente nos 4 GB de VRAM com KV Cache q8_0 para auditoria cega.",
+    is_installed: false,
   },
   {
     model_name: "qwen2.5vl:3b",
@@ -66,6 +73,7 @@ export const FALLBACK_GTX_1650_PRESETS: readonly HardwarePresetDto[] = [
     size_gb: 2.3,
     speed_hint: "Rápido (~30 tok/s)",
     description: "Extração e descrição multimodal de gráficos, tabelas e diagramas.",
+    is_installed: false,
   },
   {
     model_name: "qwen2.5:7b",
@@ -75,27 +83,24 @@ export const FALLBACK_GTX_1650_PRESETS: readonly HardwarePresetDto[] = [
     size_gb: 4.7,
     speed_hint: "Moderado (22 camadas GPU + 16 GB RAM)",
     description: "Maior capacidade para geração usando offloading parcial seguro (sem OOM).",
+    is_installed: false,
   },
 ];
 
 export const FALLBACK_LOCAL_STATUS: LocalRuntimeStatusDto = {
-  installed: false,
-  running: false,
+  online: false,
   endpoint: "http://127.0.0.1:11434",
-  gpu_detected: "NVIDIA GeForce GTX 1650 (4 GB VRAM)",
   vram_total_mb: 4096,
   vram_used_mb: 0,
   loaded_models: [],
-  available_models: [],
+  installed_models: [],
   presets: FALLBACK_GTX_1650_PRESETS,
 };
 
 export interface ILocalLlmGateway {
   getStatus(): Promise<LocalRuntimeStatusDto>;
-  startService(): Promise<LocalRuntimeStatusDto>;
-  stopService(): Promise<LocalRuntimeStatusDto>;
-  pullModel(modelName: string): Promise<ModelPullProgressDto>;
-  getPullProgress(modelName: string): Promise<ModelPullProgressDto>;
+  updateModel(modelName: string): Promise<ModelPullProgressDto>;
+  getUpdateProgress(modelName: string): Promise<ModelPullProgressDto>;
   getRoleBindings(): Promise<Partial<Record<LocalPipelineRoleId, string>>>;
   setRoleBinding(
     role: LocalPipelineRoleId,
@@ -123,35 +128,19 @@ export class HttpLocalLlmGateway implements ILocalLlmGateway {
     }
   }
 
-  async startService(): Promise<LocalRuntimeStatusDto> {
-    const resp = await this.fetchFn(`${this.baseUrl}/api/v1/local-llm/start`, {
-      method: "POST",
-    });
-    if (!resp.ok) throw new Error(`Falha ao iniciar motor local (HTTP ${resp.status}).`);
-    return (await resp.json()) as LocalRuntimeStatusDto;
-  }
-
-  async stopService(): Promise<LocalRuntimeStatusDto> {
-    const resp = await this.fetchFn(`${this.baseUrl}/api/v1/local-llm/stop`, {
-      method: "POST",
-    });
-    if (!resp.ok) throw new Error(`Falha ao parar motor local (HTTP ${resp.status}).`);
-    return (await resp.json()) as LocalRuntimeStatusDto;
-  }
-
-  async pullModel(modelName: string): Promise<ModelPullProgressDto> {
-    const resp = await this.fetchFn(`${this.baseUrl}/api/v1/local-llm/models/pull`, {
+  async updateModel(modelName: string): Promise<ModelPullProgressDto> {
+    const resp = await this.fetchFn(`${this.baseUrl}/api/v1/local-llm/models/update`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model_name: modelName }),
     });
-    if (!resp.ok) throw new Error(`Falha ao baixar ${modelName} (HTTP ${resp.status}).`);
+    if (!resp.ok) throw new Error(`Falha ao atualizar ${modelName} (HTTP ${resp.status}).`);
     return (await resp.json()) as ModelPullProgressDto;
   }
 
-  async getPullProgress(modelName: string): Promise<ModelPullProgressDto> {
+  async getUpdateProgress(modelName: string): Promise<ModelPullProgressDto> {
     const resp = await this.fetchFn(
-      `${this.baseUrl}/api/v1/local-llm/models/pull/${encodeURIComponent(modelName)}`
+      `${this.baseUrl}/api/v1/local-llm/models/update/${encodeURIComponent(modelName)}`
     );
     if (!resp.ok) {
       return {
@@ -197,39 +186,40 @@ export class HttpLocalLlmGateway implements ILocalLlmGateway {
 }
 
 export class InMemoryLocalLlmGateway implements ILocalLlmGateway {
-  private running = false;
-  private available: string[] = [];
+  private installed: InstalledModelDto[] = [
+    { name: "nomic-embed-text:latest", size_mb: 274, modified_at: "2026-11-30T10:00:00Z" },
+    { name: "qwen3:4b", size_mb: 2560, modified_at: "2026-11-30T10:05:00Z" },
+    { name: "llama3.2:3b", size_mb: 2048, modified_at: "2026-11-30T10:10:00Z" },
+  ];
   private bindings: Partial<Record<LocalPipelineRoleId, string>> = {};
 
   async getStatus(): Promise<LocalRuntimeStatusDto> {
+    const names = new Set(this.installed.map((m) => m.name));
+    const hasModel = (modelName: string) =>
+      names.has(modelName) ||
+      names.has(`${modelName}:latest`) ||
+      this.installed.some((m) => m.name.split(":")[0] === modelName && !modelName.includes(":"));
+
     return {
-      installed: true,
-      running: this.running,
+      online: true,
       endpoint: "http://127.0.0.1:11434",
-      gpu_detected: "NVIDIA GeForce GTX 1650 (4 GB VRAM)",
       vram_total_mb: 4096,
-      vram_used_mb: this.running ? 320 : 0,
-      loaded_models: this.running
-        ? [{ name: "nomic-embed-text", size_vram_mb: 320, size_total_mb: 320 }]
-        : [],
-      available_models: this.available,
-      presets: FALLBACK_GTX_1650_PRESETS,
+      vram_used_mb: 320,
+      loaded_models: [{ name: "nomic-embed-text:latest", size_vram_mb: 320, size_total_mb: 320 }],
+      installed_models: this.installed,
+      presets: FALLBACK_GTX_1650_PRESETS.map((p) => ({
+        ...p,
+        is_installed: hasModel(p.model_name),
+      })),
     };
   }
 
-  async startService(): Promise<LocalRuntimeStatusDto> {
-    this.running = true;
-    return this.getStatus();
-  }
-
-  async stopService(): Promise<LocalRuntimeStatusDto> {
-    this.running = false;
-    return this.getStatus();
-  }
-
-  async pullModel(modelName: string): Promise<ModelPullProgressDto> {
-    if (!this.available.includes(modelName)) {
-      this.available.push(modelName);
+  async updateModel(modelName: string): Promise<ModelPullProgressDto> {
+    if (!this.installed.some((m) => m.name === modelName)) {
+      this.installed = [
+        ...this.installed,
+        { name: modelName, size_mb: 2300, modified_at: new Date().toISOString() },
+      ];
     }
     return {
       model_name: modelName,
@@ -241,8 +231,8 @@ export class InMemoryLocalLlmGateway implements ILocalLlmGateway {
     };
   }
 
-  async getPullProgress(modelName: string): Promise<ModelPullProgressDto> {
-    return this.pullModel(modelName);
+  async getUpdateProgress(modelName: string): Promise<ModelPullProgressDto> {
+    return this.updateModel(modelName);
   }
 
   async getRoleBindings(): Promise<Partial<Record<LocalPipelineRoleId, string>>> {
