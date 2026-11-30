@@ -2,9 +2,14 @@
 
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ExamQuestion, QuestionStatus } from "@/domain";
-import type { BatchIngestionReportDto, BatchJobStatusDto, OrphanKeyDto } from "@/infrastructure";
+import type {
+  BatchIngestionReportDto,
+  BatchJobStatusDto,
+  HealthProbeResult,
+  OrphanKeyDto,
+} from "@/infrastructure";
 import { createServices, ServicesProvider, useServices, type AppServices } from "../composition/services";
 import { useAsyncData } from "../hooks/useAsyncData";
 import { AppHeader } from "./layout/AppHeader";
@@ -42,6 +47,7 @@ function Notebook({ title }: { title: string }) {
     notices: noticeService,
     isBackendOffline,
     getBackendApiError,
+    probeBackendHealth,
   } = useServices();
   const [tab, setTab] = useState<TabId>("exam");
   const [focusMode, setFocusMode] = useState(false);
@@ -57,6 +63,35 @@ function Notebook({ title }: { title: string }) {
   const [sources, setSources] = useState<readonly UploadedSource[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [noticesOpen, setNoticesOpen] = useState(false);
+  const [healthProbe, setHealthProbe] = useState<HealthProbeResult | null>(null);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [toast, setToast] = useState<{ kind: "success" | "error"; message: string } | null>(null);
+
+  const showToast = useCallback((kind: "success" | "error", message: string) => {
+    setToast({ kind, message });
+  }, []);
+
+  const runHealthProbe = useCallback(async () => {
+    if (!probeBackendHealth) return;
+    setProbeBusy(true);
+    try {
+      const res = await probeBackendHealth();
+      setHealthProbe(res);
+    } finally {
+      setProbeBusy(false);
+    }
+  }, [probeBackendHealth]);
+
+  useEffect(() => {
+    if (!probeBackendHealth) return;
+    let cancelled = false;
+    void probeBackendHealth().then((res) => {
+      if (!cancelled) setHealthProbe(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [probeBackendHealth]);
   const [layout, setLayout] = useState({
     left: 320,
     right: 360,
@@ -115,37 +150,46 @@ function Notebook({ title }: { title: string }) {
     files: readonly File[],
     onProgress?: (job: BatchJobStatusDto) => void
   ): Promise<BatchIngestionReportDto> => {
-    const report = await batchExtract(files, onProgress);
-    const items: UploadedSource[] = [
-      ...report.matched_pairs.map((p) => ({
-        name: p.exam_filename,
-        extracted: p.question_count,
-        status: "matched" as const,
-        pairedWith: p.answer_key_filename,
-      })),
-      ...report.unmatched_exams.map((u) => ({
-        name: u.exam_filename,
-        extracted: u.question_count,
-        status: "pending" as const,
-      })),
-      ...report.unmatched_answer_keys.map((k) => ({
-        name: k.answer_key_filename,
-        extracted: k.entry_count,
-        status: "orphan" as const,
-      })),
-      ...report.knowledge_materials.map((m) => ({
-        name: m.filename,
-        extracted: 0,
-        status: "material" as const,
-      })),
-    ];
-    setSources((prev) => [...prev, ...items]);
-    setUnmatchedExams((prev) => [...prev, ...report.unmatched_exams]);
-    if (report.unmatched_exams.length > 0 || report.unmatched_answer_keys.length > 0) {
-      void listOrphanKeys().then(setOrphanKeys);
+    try {
+      const report = await batchExtract(files, onProgress);
+      const items: UploadedSource[] = [
+        ...report.matched_pairs.map((p) => ({
+          name: p.exam_filename,
+          extracted: p.question_count,
+          status: "matched" as const,
+          pairedWith: p.answer_key_filename,
+        })),
+        ...report.unmatched_exams.map((u) => ({
+          name: u.exam_filename,
+          extracted: u.question_count,
+          status: "pending" as const,
+        })),
+        ...report.unmatched_answer_keys.map((k) => ({
+          name: k.answer_key_filename,
+          extracted: k.entry_count,
+          status: "orphan" as const,
+        })),
+        ...report.knowledge_materials.map((m) => ({
+          name: m.filename,
+          extracted: 0,
+          status: "material" as const,
+        })),
+      ];
+      setSources((prev) => [...prev, ...items]);
+      setUnmatchedExams((prev) => [...prev, ...report.unmatched_exams]);
+      if (report.unmatched_exams.length > 0 || report.unmatched_answer_keys.length > 0) {
+        void listOrphanKeys().then(setOrphanKeys);
+      }
+      refreshBank();
+      showToast(
+        "success",
+        `Lote processado: ${report.matched_pairs.length} par(es) casado(s), ${report.unmatched_exams.length} pendente(s).`
+      );
+      return report;
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "Falha ao processar lote.");
+      throw err;
     }
-    refreshBank();
-    return report;
   };
 
   const onGenerated = (qs: readonly ExamQuestion[]) => {
@@ -160,7 +204,7 @@ function Notebook({ title }: { title: string }) {
     (all.data?.length ?? 0) === 0 &&
     (notices.data?.length ?? 0) === 0;
 
-  const offline = isBackendOffline();
+  const offline = probeBackendHealth ? (healthProbe ? !healthProbe.ok : false) : isBackendOffline();
   const apiError = getBackendApiError?.() ?? null;
 
   return (
@@ -179,42 +223,96 @@ function Notebook({ title }: { title: string }) {
         <div
           role="status"
           aria-label="Status do Backend"
-          className="mx-2 flex items-center justify-between gap-2 rounded-2xl bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900 ring-1 ring-amber-200"
+          className="mx-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900 ring-1 ring-amber-200"
         >
           <span>
-            Backend Offline (localhost:8000) — Inicie o servidor FastAPI para carregar e salvar seus dados.
+            Backend Offline ({healthProbe?.url ?? "localhost:8000"}) —{" "}
+            {healthProbe?.error
+              ? `Erro: ${healthProbe.error}. `
+              : "Inicie o servidor FastAPI para carregar e salvar seus dados."}
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              all.reload();
-              notices.reload();
-              profiles.reload();
-              matches.reload();
-            }}
-            className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100"
-          >
-            Reconectar
-          </button>
+          <div className="flex items-center gap-2">
+            {probeBackendHealth && (
+              <button
+                type="button"
+                disabled={probeBusy}
+                onClick={() => void runHealthProbe()}
+                className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100 disabled:opacity-50"
+              >
+                {probeBusy ? "Testando…" : "Testar Conexão Agora"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                void runHealthProbe();
+                all.reload();
+                notices.reload();
+                profiles.reload();
+                matches.reload();
+              }}
+              className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100"
+            >
+              Reconectar
+            </button>
+          </div>
         </div>
       )}
       {!focusMode && !offline && apiError && (
         <div
           role="alert"
           aria-label="Erro de API"
-          className="mx-2 flex items-center justify-between gap-2 rounded-2xl bg-red-50 px-4 py-2 text-xs font-medium text-red-900 ring-1 ring-red-200"
+          className="mx-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-red-50 px-4 py-2 text-xs font-medium text-red-900 ring-1 ring-red-200"
         >
           <span>{apiError}</span>
+          <div className="flex items-center gap-2">
+            {probeBackendHealth && (
+              <button
+                type="button"
+                disabled={probeBusy}
+                onClick={() => void runHealthProbe()}
+                className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-red-900 ring-1 ring-red-300 hover:bg-red-100 disabled:opacity-50"
+              >
+                {probeBusy
+                  ? "Testando…"
+                  : healthProbe?.ok
+                    ? `Testar Conexão Agora (OK · ${healthProbe.latencyMs} ms)`
+                    : "Testar Conexão Agora"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                all.reload();
+                notices.reload();
+                matches.reload();
+              }}
+              className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-red-900 ring-1 ring-red-300 hover:bg-red-100"
+            >
+              Tentar novamente
+            </button>
+          </div>
+        </div>
+      )}
+      {!focusMode && toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-label="Notificação"
+          className={`mx-2 flex items-center justify-between gap-2 rounded-2xl px-4 py-2 text-xs font-medium ring-1 ${
+            toast.kind === "success"
+              ? "bg-emerald-50 text-emerald-900 ring-emerald-200"
+              : "bg-red-50 text-red-900 ring-red-200"
+          }`}
+        >
+          <span>{toast.message}</span>
           <button
             type="button"
-            onClick={() => {
-              all.reload();
-              notices.reload();
-              matches.reload();
-            }}
-            className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-red-900 ring-1 ring-red-300 hover:bg-red-100"
+            onClick={() => setToast(null)}
+            aria-label="Fechar notificação"
+            className="rounded-full px-2 py-0.5 text-[11px] font-semibold hover:bg-black/5"
           >
-            Tentar novamente
+            Fechar
           </button>
         </div>
       )}
@@ -335,7 +433,10 @@ function Notebook({ title }: { title: string }) {
       {noticesOpen && (
         <PublicNoticeModal
           notices={notices.data ?? []}
-          onChanged={notices.reload}
+          onChanged={() => {
+            notices.reload();
+            showToast("success", "Editais atualizados com sucesso.");
+          }}
           onClose={() => setNoticesOpen(false)}
         />
       )}

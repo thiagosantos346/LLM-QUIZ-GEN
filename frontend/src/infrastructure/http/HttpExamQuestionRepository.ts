@@ -132,24 +132,34 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
   }
 
   async list(filter: QuestionFilter = {}): Promise<readonly ExamQuestion[]> {
+    const params = new URLSearchParams();
+    if (filter.board) params.set("board", filter.board);
+    const qs = params.toString();
+    const url = `${this.baseUrl}/api/v1/questions${qs ? `?${qs}` : ""}`;
+    let resp: Response;
     try {
-      const params = new URLSearchParams();
-      if (filter.board) params.set("board", filter.board);
-      const qs = params.toString();
-      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/questions${qs ? `?${qs}` : ""}`);
+      resp = await this.fetchFn(url);
       this.offline = false;
-      if (!resp.ok) {
-        const detail = await readApiErrorDetail(resp);
-        this.apiError = new ApiHttpError("/api/v1/questions", resp.status, detail).message;
-        return this.fallback.list(filter);
-      }
-      this.apiError = null;
+    } catch (err) {
+      this.offline = true;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.apiError = `Falha de rede em ${url}: ${msg}`;
+      return this.fallback.list(filter);
+    }
+    if (!resp.ok) {
+      const detail = await readApiErrorDetail(resp);
+      this.apiError = new ApiHttpError(url, resp.status, detail).message;
+      return this.fallback.list(filter);
+    }
+    try {
       const dtos = (await resp.json()) as BackendQuestionDto[];
       for (const dto of dtos) {
         await this.fallback.save(mapBackendQuestion(dto, this.baseUrl));
       }
-    } catch {
-      this.offline = true;
+      this.apiError = null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.apiError = `Erro ao processar resposta de ${url}: ${msg}`;
     }
     return this.fallback.list(filter);
   }

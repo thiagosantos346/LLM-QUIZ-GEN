@@ -103,15 +103,23 @@ export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
   }
 
   async list(): Promise<readonly PublicNotice[]> {
+    const url = `${this.baseUrl}/api/v1/public-notices`;
+    let resp: Response;
     try {
-      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/public-notices`);
+      resp = await this.fetchFn(url);
       this.offline = false;
-      if (!resp.ok) {
-        const detail = await readApiErrorDetail(resp);
-        this.apiError = new ApiHttpError("/api/v1/public-notices", resp.status, detail).message;
-        return [...this.cache.values()];
-      }
-      this.apiError = null;
+    } catch (err) {
+      this.offline = true;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.apiError = `Falha de rede em ${url}: ${msg}`;
+      return [...this.cache.values()];
+    }
+    if (!resp.ok) {
+      const detail = await readApiErrorDetail(resp);
+      this.apiError = new ApiHttpError(url, resp.status, detail).message;
+      return [...this.cache.values()];
+    }
+    try {
       const items = (await resp.json()) as Array<{
         id: string;
         title: string;
@@ -130,8 +138,10 @@ export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
         });
         this.cache.set(notice.id, notice);
       }
-    } catch {
-      this.offline = true;
+      this.apiError = null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.apiError = `Erro ao processar resposta de ${url}: ${msg}`;
     }
     return [...this.cache.values()];
   }

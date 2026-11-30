@@ -35,6 +35,7 @@ import type {
   SyllabusNode,
 } from "@/domain";
 import {
+  checkBackendHealthDetailed,
   FakePdfExtractor,
   FakeQuestionGeneratorGateway,
   HttpBatchExtractor,
@@ -54,6 +55,7 @@ import {
   InMemorySyllabusRepository,
   type BatchIngestionReportDto,
   type BatchJobStatusDto,
+  type HealthProbeResult,
   type ILocalLlmGateway,
   type ManualPairResponseDto,
   type OrphanKeyDto,
@@ -91,6 +93,7 @@ export interface AppServices {
   readonly localLlm: ILocalLlmGateway;
   readonly isBackendOffline: () => boolean;
   readonly getBackendApiError?: () => string | null;
+  readonly probeBackendHealth?: () => Promise<HealthProbeResult>;
 }
 
 export interface CreateServicesOptions {
@@ -226,6 +229,7 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
     localLlm: useHttp ? new HttpLocalLlmGateway() : new InMemoryLocalLlmGateway(),
     isBackendOffline: () => Boolean(httpQuestions?.isOffline || httpNotices?.isOffline),
     getBackendApiError: () => httpQuestions?.lastApiError ?? httpNotices?.lastApiError ?? null,
+    probeBackendHealth: useHttp ? () => checkBackendHealthDetailed() : undefined,
   };
 }
 

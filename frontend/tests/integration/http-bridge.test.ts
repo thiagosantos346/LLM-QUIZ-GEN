@@ -187,7 +187,7 @@ describe("HttpExamQuestionRepository & HttpPdfExtractor", () => {
     });
     await repo.list();
     expect(repo.isOffline).toBe(false);
-    expect(repo.lastApiError).toContain("Erro na rota /api/v1/questions (HTTP 500)");
+    expect(repo.lastApiError).toContain("/api/v1/questions (HTTP 500)");
     expect(repo.lastApiError).toContain("Erro interno no SQLite");
 
     let calls = 0;

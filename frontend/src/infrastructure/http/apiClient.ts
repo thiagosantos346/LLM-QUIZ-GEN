@@ -12,6 +12,14 @@ export class ApiHttpError extends Error {
   }
 }
 
+export interface HealthProbeResult {
+  readonly ok: boolean;
+  readonly latencyMs: number;
+  readonly url: string;
+  readonly status?: number;
+  readonly error?: string;
+}
+
 export function resolveDefaultBaseUrl(explicit?: string): string {
   if (explicit !== undefined) {
     return explicit.replace(/\/+$/, "");
@@ -33,26 +41,53 @@ export async function readApiErrorDetail(resp: Response): Promise<string> {
   return resp.statusText || "";
 }
 
-export async function checkBackendHealth(
+export async function checkBackendHealthDetailed(
   baseUrl = resolveDefaultBaseUrl(),
   fetchImpl: typeof fetch = globalThis.fetch,
   options: { timeoutMs?: number; retries?: number } = {}
-): Promise<boolean> {
+): Promise<HealthProbeResult> {
   const timeoutMs = options.timeoutMs ?? 3000;
   const retries = options.retries ?? 2;
   const url = `${baseUrl}/health`;
+  const started = Date.now();
+  let lastError = "Sem resposta";
+  let lastStatus: number | undefined;
 
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const resp = await fetchImpl(url, { signal: controller.signal });
-      if (resp.ok) return true;
-    } catch {
-      // network error or timeout -> retry
+      lastStatus = resp.status;
+      if (resp.ok) {
+        return {
+          ok: true,
+          latencyMs: Date.now() - started,
+          url,
+          status: resp.status,
+        };
+      }
+      lastError = `HTTP ${resp.status}`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
     } finally {
       clearTimeout(timer);
     }
   }
-  return false;
+  return {
+    ok: false,
+    latencyMs: Date.now() - started,
+    url,
+    status: lastStatus,
+    error: lastError,
+  };
+}
+
+export async function checkBackendHealth(
+  baseUrl = resolveDefaultBaseUrl(),
+  fetchImpl: typeof fetch = globalThis.fetch,
+  options: { timeoutMs?: number; retries?: number } = {}
+): Promise<boolean> {
+  const res = await checkBackendHealthDetailed(baseUrl, fetchImpl, options);
+  return res.ok;
 }
