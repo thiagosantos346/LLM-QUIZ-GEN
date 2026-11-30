@@ -5,13 +5,13 @@
 .DESCRIPTION
   1. Configura variáveis de ambiente otimizadas para 4 GB de VRAM (sessão e usuário no Windows).
   2. Verifica se o daemon Ollama já responde em http://127.0.0.1:11434; inicia apenas se estiver parado.
-  3. Baixa apenas modelos ausentes em paralelo (retomando blobs parciais sem perder progresso).
+  3. Baixa apenas modelos ausentes em primeiro plano (progresso ao vivo, do menor para o maior),
+     retomando automaticamente blobs parciais sem perder progresso.
      Use -ForceUpdate para atualizar modelos já instalados ou -Skip7B para pular o modelo 7B (4.7 GB).
 #>
 param(
     [switch]$ForceUpdate,
-    [switch]$Skip7B,
-    [int]$MaxParallel = 2
+    [switch]$Skip7B
 )
 
 $ErrorActionPreference = "Stop"
@@ -84,10 +84,11 @@ if (-not $isRunning) {
     Write-Host "  Ollama já está ativo em http://127.0.0.1:11434." -ForegroundColor Green
 }
 
+# Ordenado do menor para o maior para liberar uso rápido (Embeddings -> Visão 3B -> Raciocínio 4B -> 7B)
 $models = @(
     "nomic-embed-text",
-    "qwen3:4b",
-    "qwen2.5vl:3b"
+    "qwen2.5vl:3b",
+    "qwen3:4b"
 )
 if (-not $Skip7B) {
     $models += "qwen2.5:7b"
@@ -112,38 +113,13 @@ Write-Host "[3/3] Provisionando modelos pendentes ($($pending.Count) de $($model
 if ($pending.Count -eq 0) {
     Write-Host "  Todos os modelos recomendados já estão prontos na máquina!" -ForegroundColor Green
 } else {
-    # Ollama retoma automaticamente blobs parciais salvos em ~/.ollama/models/blobs
-    $concurrency = [Math]::Max(1, $MaxParallel)
-    for ($i = 0; $i -lt $pending.Count; $i += $concurrency) {
-        $batch = $pending[$i..([Math]::Min($i + $concurrency - 1, $pending.Count - 1))]
-        if ($batch.Count -eq 1) {
-            $m = $batch[0]
-            Write-Host "  -> Baixando/retomando $m..." -ForegroundColor White
-            & $ollamaBin pull $m
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "Falha ao baixar $m (código $LASTEXITCODE)."
-            }
-        } else {
-            Write-Host "  -> Baixando/retomando em paralelo: $($batch -join ', ')..." -ForegroundColor White
-            $jobs = @()
-            foreach ($m in $batch) {
-                $jobs += Start-Job -ScriptBlock {
-                    param($bin, $modelName)
-                    & $bin pull $modelName 2>&1
-                    if ($LASTEXITCODE -ne 0) { throw "Exit code $LASTEXITCODE" }
-                } -ArgumentList $ollamaBin, $m
-            }
-            $jobs | Wait-Job | Out-Null
-            foreach ($j in $jobs) {
-                $out = Receive-Job -Job $j -ErrorAction SilentlyContinue
-                if ($j.State -eq "Failed") {
-                    Write-Warning "Falha em download paralelo: $($j.ChildJobs[0].JobStateInfo.Reason.Message)"
-                } elseif ($out) {
-                    $lastLine = ($out | Select-Object -Last 1)
-                    if ($lastLine) { Write-Host "     $lastLine" -ForegroundColor DarkGray }
-                }
-                Remove-Job -Job $j -Force
-            }
+    # Execução em primeiro plano mantém barra de progresso ao vivo e dedica 100% da banda a 1 stream por vez.
+    # O Ollama retoma automaticamente os blobs parciais já salvos em ~/.ollama/models/blobs.
+    foreach ($m in $pending) {
+        Write-Host "  -> ollama pull $m" -ForegroundColor White
+        & $ollamaBin pull $m
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Falha ao baixar $m (código $LASTEXITCODE). Execute novamente para retomar de onde parou."
         }
     }
 }
