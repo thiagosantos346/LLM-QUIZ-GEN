@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ class ChromaVectorStoreAdapter(IVectorStorePort):
         collection_name: str = "exam_questions",
     ) -> None:
         persist_dir.mkdir(parents=True, exist_ok=True)
+        self._collection_name = collection_name
         self._client: Any = chromadb.PersistentClient(path=str(persist_dir))
         self._collection: Any = self._client.get_or_create_collection(
             name=collection_name,
@@ -61,3 +63,11 @@ class ChromaVectorStoreAdapter(IVectorStorePort):
 
     def count(self) -> int:
         return int(self._collection.count())
+
+    def clear(self) -> None:
+        with contextlib.suppress(Exception):
+            self._client.delete_collection(self._collection_name)
+        self._collection = self._client.get_or_create_collection(
+            name=self._collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )

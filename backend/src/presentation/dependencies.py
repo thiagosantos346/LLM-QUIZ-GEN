@@ -9,6 +9,7 @@ from pathlib import Path
 
 from src.application.services.batch_job_manager import BatchJobManager
 from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
+from src.application.use_cases.clear_question_bank_use_case import ClearQuestionBankUseCase
 from src.application.use_cases.extraction_use_cases import (
     ExtractExamFromPdfUseCase,
     ExtractExamFromUrlUseCase,
@@ -65,6 +66,7 @@ class ServiceContainer:
     promote_draft: PromoteDraftToQuestionBankUseCase
     batch_ingest: BatchExamIngestionUseCase
     job_manager: BatchJobManager
+    clear_question_bank: ClearQuestionBankUseCase
     notices_repo: SqlitePublicNoticeRepository
     attempts_repo: SqliteExamAttemptRepository
 
@@ -165,6 +167,13 @@ def build_container(
             on_orphan_key=job_manager.register_orphan_key,
         ),
         job_manager=job_manager,
+        clear_question_bank=ClearQuestionBankUseCase(
+            questions=q_repo,
+            vector_store=vector_store,
+            lexical_search=lexical_search,
+            assets_dir=resolved_assets,
+            on_cleared=job_manager.clear,
+        ),
         notices_repo=notices_repo,
         attempts_repo=attempts_repo,
     )

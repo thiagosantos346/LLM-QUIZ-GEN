@@ -45,6 +45,9 @@ class IQuestionRepository(ABC):
     @abstractmethod
     def update_answer_key(self, uid: str, entry: AnswerKeyEntry) -> ExtractedQuestion | None: ...
 
+    @abstractmethod
+    def clear_all(self) -> int: ...
+
 
 class ILlmProfileRepository(ABC):
     @abstractmethod
@@ -120,6 +123,9 @@ class IVectorStorePort(ABC):
     @abstractmethod
     def count(self) -> int: ...
 
+    @abstractmethod
+    def clear(self) -> None: ...
+
 
 class ILexicalSearchPort(ABC):
     @abstractmethod
@@ -127,6 +133,9 @@ class ILexicalSearchPort(ABC):
 
     @abstractmethod
     def search_bm25(self, query: str, top_k: int = 10) -> list[LexicalHit]: ...
+
+    @abstractmethod
+    def clear(self) -> None: ...
 
 
 class IKnowledgeSourceRepository(ABC):

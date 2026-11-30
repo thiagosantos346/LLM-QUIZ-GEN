@@ -109,3 +109,10 @@ class Bm25LexicalSearchAdapter(ILexicalSearchPort):
 
         hits.sort(key=lambda h: h.score, reverse=True)
         return hits[:top_k]
+
+    def clear(self) -> None:
+        self._ids = []
+        self._doc_tfs = []
+        self._doc_lens = []
+        self._avg_len = 0.0
+        self._df = Counter()

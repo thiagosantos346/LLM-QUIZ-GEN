@@ -3,13 +3,38 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 
 from src.domain import AnswerKeyEntry
 from src.presentation.dependencies import ServiceContainer, get_container
 from src.presentation.schemas import AnswerKeyPatchRequest, ExtractedQuestionOut
 
 router = APIRouter(prefix="/api/v1/questions", tags=["questions"])
+
+
+class ClearQuestionBankOut(BaseModel):
+    deleted_questions: int
+    cleared_assets: int
+    rag_reset: bool
+
+
+@router.delete("", response_model=ClearQuestionBankOut)
+def clear_question_bank(
+    confirm: bool = Query(default=False),
+    container: ServiceContainer = Depends(get_container),
+) -> ClearQuestionBankOut:
+    if not confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmação obrigatória: envie ?confirm=true para limpar o banco de questões.",
+        )
+    res = container.clear_question_bank.execute()
+    return ClearQuestionBankOut(
+        deleted_questions=res.deleted_questions,
+        cleared_assets=res.cleared_assets,
+        rag_reset=res.rag_reset,
+    )
 
 
 @router.get("", response_model=list[ExtractedQuestionOut])

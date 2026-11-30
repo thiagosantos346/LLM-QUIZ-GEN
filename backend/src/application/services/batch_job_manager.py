@@ -120,6 +120,11 @@ class BatchJobManager:
         with self._lock:
             return self._orphan_keys.get(file_id)
 
+    def clear(self) -> None:
+        with self._lock:
+            self._jobs.clear()
+            self._orphan_keys.clear()
+
     def remove_orphan_key(self, file_id: str) -> None:
         with self._lock:
             self._orphan_keys.pop(file_id, None)

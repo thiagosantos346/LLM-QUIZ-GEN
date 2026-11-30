@@ -169,6 +169,19 @@ class SqliteQuestionRepository(IQuestionRepository):
             ),
         )
 
+    def clear_all(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM extracted_questions").fetchone()
+            deleted = int(row["cnt"]) if row is not None else 0
+            conn.execute("DELETE FROM extracted_questions")
+            drafts_tbl = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='generated_drafts'"
+            ).fetchone()
+            if drafts_tbl is not None:
+                conn.execute("DELETE FROM generated_drafts")
+            conn.commit()
+        return deleted
+
 
 _DEFAULT_PROFILES = (
     LlmProfile(
