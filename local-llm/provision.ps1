@@ -5,13 +5,14 @@
 .DESCRIPTION
   1. Configura variáveis de ambiente otimizadas para 4 GB de VRAM (sessão e usuário no Windows).
   2. Verifica se o daemon Ollama já responde em http://127.0.0.1:11434; inicia apenas se estiver parado.
-  3. Baixa apenas modelos ausentes em primeiro plano (progresso ao vivo, do menor para o maior),
-     retomando automaticamente blobs parciais sem perder progresso.
-     Use -ForceUpdate para atualizar modelos já instalados ou -Skip7B para pular o modelo 7B (4.7 GB).
+  3. Baixa modelos ausentes via mirror rápido do Hugging Face (curl.exe -4 -C - retomável, ~5x mais rápido
+     que o registry padrão no Brasil) e registra no Ollama com os nomes oficiais via 'ollama create'.
+     Use -UseOllamaRegistry para usar o registry padrão, -ForceUpdate para atualizar, ou -Skip7B para pular o 7B.
 #>
 param(
     [switch]$ForceUpdate,
-    [switch]$Skip7B
+    [switch]$Skip7B,
+    [switch]$UseOllamaRegistry
 )
 
 $ErrorActionPreference = "Stop"
@@ -84,14 +85,32 @@ if (-not $isRunning) {
     Write-Host "  Ollama já está ativo em http://127.0.0.1:11434." -ForegroundColor Green
 }
 
-# Ordenado do menor para o maior para liberar uso rápido (Embeddings -> Visão 3B -> Raciocínio 4B -> 7B)
-$models = @(
-    "nomic-embed-text",
-    "qwen2.5vl:3b",
-    "qwen3:4b"
+$catalog = @(
+    @{
+        Name   = "nomic-embed-text"
+        Method = "gguf"
+        Url    = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
+        File   = "nomic-embed-text-v1.5.Q8_0.gguf"
+    },
+    @{
+        Name   = "qwen2.5vl:3b"
+        Method = "hf_pull"
+        HfRef  = "hf.co/unsloth/Qwen2.5-VL-3B-Instruct-GGUF:Q4_K_M"
+    },
+    @{
+        Name   = "qwen3:4b"
+        Method = "gguf"
+        Url    = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
+        File   = "Qwen3-4B-Q4_K_M.gguf"
+    }
 )
 if (-not $Skip7B) {
-    $models += "qwen2.5:7b"
+    $catalog += @{
+        Name   = "qwen2.5:7b"
+        Method = "gguf"
+        Url    = "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+        File   = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+    }
 }
 
 function Test-ModelInstalled([string]$name, [string[]]$existing) {
@@ -101,25 +120,61 @@ function Test-ModelInstalled([string]$name, [string[]]$existing) {
 }
 
 $pending = @()
-foreach ($model in $models) {
-    if (-not $ForceUpdate -and (Test-ModelInstalled $model $installedNames)) {
-        Write-Host "  [OK] $model já instalado (pulando)." -ForegroundColor Green
+foreach ($item in $catalog) {
+    if (-not $ForceUpdate -and (Test-ModelInstalled $item.Name $installedNames)) {
+        Write-Host "  [OK] $($item.Name) já instalado (pulando)." -ForegroundColor Green
     } else {
-        $pending += $model
+        $pending += $item
     }
 }
 
-Write-Host "[3/3] Provisionando modelos pendentes ($($pending.Count) de $($models.Count))..." -ForegroundColor Cyan
+$cacheDir = Join-Path $env:USERPROFILE ".ollama\hf-cache"
+if (-not (Test-Path $cacheDir)) {
+    New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+}
+
+Write-Host "[3/3] Provisionando modelos pendentes ($($pending.Count) de $($catalog.Count))..." -ForegroundColor Cyan
 if ($pending.Count -eq 0) {
     Write-Host "  Todos os modelos recomendados já estão prontos na máquina!" -ForegroundColor Green
 } else {
-    # Execução em primeiro plano mantém barra de progresso ao vivo e dedica 100% da banda a 1 stream por vez.
-    # O Ollama retoma automaticamente os blobs parciais já salvos em ~/.ollama/models/blobs.
-    foreach ($m in $pending) {
-        Write-Host "  -> ollama pull $m" -ForegroundColor White
-        & $ollamaBin pull $m
+    foreach ($item in $pending) {
+        $modelName = $item.Name
+        if ($UseOllamaRegistry) {
+            Write-Host "  -> ollama pull $modelName (registry padrão)" -ForegroundColor White
+            & $ollamaBin pull $modelName
+            continue
+        }
+
+        if ($item.Method -eq "hf_pull") {
+            Write-Host "  -> Baixando modelo multimodal via Hugging Face ($($item.HfRef))..." -ForegroundColor White
+            & $ollamaBin pull $item.HfRef
+            if ($LASTEXITCODE -eq 0) {
+                & $ollamaBin cp $item.HfRef $modelName
+                Write-Host "  [OK] $modelName registrado no Ollama." -ForegroundColor Green
+            } else {
+                Write-Warning "Falha ao baixar $($item.HfRef). Tentando registry padrão..."
+                & $ollamaBin pull $modelName
+            }
+            continue
+        }
+
+        $ggufPath = Join-Path $cacheDir $item.File
+        $modelfilePath = Join-Path $cacheDir "$($item.File).Modelfile"
+        Write-Host "  -> Baixando $modelName via Hugging Face CDN (retomável com curl -C -)..." -ForegroundColor White
+        & curl.exe -4 -L -C - --progress-bar -o $ggufPath $item.Url
         if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Falha ao baixar $m (código $LASTEXITCODE). Execute novamente para retomar de onde parou."
+            Write-Warning "Falha no download de $modelName (código $LASTEXITCODE). Execute novamente para retomar de onde parou."
+            continue
+        }
+
+        "FROM $ggufPath`nPARAMETER num_ctx 4096" | Set-Content -Path $modelfilePath -Encoding UTF8
+        Write-Host "  -> Importando $modelName no Ollama..." -ForegroundColor Cyan
+        & $ollamaBin create $modelName -f $modelfilePath
+        if ($LASTEXITCODE -eq 0) {
+            Remove-Item -Path $ggufPath, $modelfilePath -Force -ErrorAction SilentlyContinue
+            Write-Host "  [OK] $modelName pronto na máquina!" -ForegroundColor Green
+        } else {
+            Write-Warning "Falha ao importar $modelName via Modelfile."
         }
     }
 }
