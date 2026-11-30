@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""FastAPI routes for local Ollama runtime management & per-role LLM routing."""
+"""FastAPI routes for passive local Ollama inspection, model updates, and role routing."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from src.domain import HardwarePreset, LocalRuntimeStatus, ModelPullProgress, PipelineRole
+from src.domain import (
+    HardwarePreset,
+    InstalledModelInfo,
+    LocalRuntimeStatus,
+    ModelPullProgress,
+    PipelineRole,
+)
 from src.presentation.dependencies import ServiceContainer, get_container
 
 router = APIRouter(prefix="/api/v1/local-llm", tags=["local-llm"])
@@ -18,6 +24,24 @@ class LoadedModelOut(BaseModel):
     size_total_mb: int
 
 
+class InstalledModelOut(BaseModel):
+    name: str
+    size_mb: int
+    modified_at: str
+
+    @classmethod
+    def from_domain(cls, m: InstalledModelInfo) -> InstalledModelOut:
+        return cls(name=m.name, size_mb=m.size_mb, modified_at=m.modified_at)
+
+
+def _is_preset_installed(preset_name: str, installed_names: set[str]) -> bool:
+    if preset_name in installed_names:
+        return True
+    if ":" not in preset_name and f"{preset_name}:latest" in installed_names:
+        return True
+    return any(n.split(":")[0] == preset_name and ":" not in preset_name for n in installed_names)
+
+
 class HardwarePresetOut(BaseModel):
     model_name: str
     label: str
@@ -26,9 +50,10 @@ class HardwarePresetOut(BaseModel):
     size_gb: float
     speed_hint: str
     description: str
+    is_installed: bool
 
     @classmethod
-    def from_domain(cls, p: HardwarePreset) -> HardwarePresetOut:
+    def from_domain(cls, p: HardwarePreset, installed_names: set[str]) -> HardwarePresetOut:
         return cls(
             model_name=p.model_name,
             label=p.label,
@@ -37,29 +62,27 @@ class HardwarePresetOut(BaseModel):
             size_gb=p.size_gb,
             speed_hint=p.speed_hint,
             description=p.description,
+            is_installed=_is_preset_installed(p.model_name, installed_names),
         )
 
 
 class LocalRuntimeStatusOut(BaseModel):
-    installed: bool
-    running: bool
+    online: bool
     endpoint: str
-    gpu_detected: str
     vram_total_mb: int
     vram_used_mb: int
     loaded_models: list[LoadedModelOut]
-    available_models: list[str]
+    installed_models: list[InstalledModelOut]
     presets: list[HardwarePresetOut]
 
     @classmethod
     def from_domain(
         cls, s: LocalRuntimeStatus, presets: list[HardwarePreset]
     ) -> LocalRuntimeStatusOut:
+        installed_names = {m.name for m in s.installed_models}
         return cls(
-            installed=s.installed,
-            running=s.running,
+            online=s.online,
             endpoint=s.endpoint,
-            gpu_detected=s.gpu_detected,
             vram_total_mb=s.vram_total_mb,
             vram_used_mb=s.vram_used_mb,
             loaded_models=[
@@ -70,12 +93,12 @@ class LocalRuntimeStatusOut(BaseModel):
                 )
                 for m in s.loaded_models
             ],
-            available_models=list(s.available_models),
-            presets=[HardwarePresetOut.from_domain(p) for p in presets],
+            installed_models=[InstalledModelOut.from_domain(m) for m in s.installed_models],
+            presets=[HardwarePresetOut.from_domain(p, installed_names) for p in presets],
         )
 
 
-class PullModelRequest(BaseModel):
+class UpdateModelRequest(BaseModel):
     model_name: str
 
 
@@ -116,39 +139,21 @@ def get_local_llm_status(
     return LocalRuntimeStatusOut.from_domain(status, presets)
 
 
-@router.post("/start", response_model=LocalRuntimeStatusOut)
-def start_local_llm(
-    container: ServiceContainer = Depends(get_container),
-) -> LocalRuntimeStatusOut:
-    status = container.start_local_llm.execute()
-    _, presets = container.inspect_local_llm.execute()
-    return LocalRuntimeStatusOut.from_domain(status, presets)
-
-
-@router.post("/stop", response_model=LocalRuntimeStatusOut)
-def stop_local_llm(
-    container: ServiceContainer = Depends(get_container),
-) -> LocalRuntimeStatusOut:
-    status = container.stop_local_llm.execute()
-    _, presets = container.inspect_local_llm.execute()
-    return LocalRuntimeStatusOut.from_domain(status, presets)
-
-
-@router.post("/models/pull", response_model=ModelPullProgressOut)
-def pull_local_model(
-    payload: PullModelRequest,
+@router.post("/models/update", response_model=ModelPullProgressOut)
+def update_local_model(
+    payload: UpdateModelRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ModelPullProgressOut:
-    progress = container.provision_local_model.execute(payload.model_name)
+    progress = container.update_local_model.execute(payload.model_name)
     return ModelPullProgressOut.from_domain(progress)
 
 
-@router.get("/models/pull/{model_name:path}", response_model=ModelPullProgressOut)
-def get_pull_progress(
+@router.get("/models/update/{model_name:path}", response_model=ModelPullProgressOut)
+def get_update_progress(
     model_name: str,
     container: ServiceContainer = Depends(get_container),
 ) -> ModelPullProgressOut:
-    progress = container.provision_local_model.get_progress(model_name)
+    progress = container.update_local_model.get_progress(model_name)
     return ModelPullProgressOut.from_domain(progress)
 
 

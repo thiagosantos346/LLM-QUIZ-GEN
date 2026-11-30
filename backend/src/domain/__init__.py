@@ -21,6 +21,7 @@ from src.domain.entities import (
 from src.domain.local_runtime import (
     HardwarePreset,
     HardwareProfile,
+    InstalledModelInfo,
     LoadedModelInfo,
     LocalRuntimeStatus,
     ModelPullProgress,
@@ -83,6 +84,7 @@ __all__ = [
     "IVisionEnricherPort",
     "IWebParserPort",
     "IndexSyncStatus",
+    "InstalledModelInfo",
     "KnowledgeSource",
     "LatexText",
     "LexicalHit",

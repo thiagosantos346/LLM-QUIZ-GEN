@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Unit tests for GTX 1650 optimization strategies, role routing, and Ollama adapter."""
+"""Unit tests for GTX 1650 optimization strategies, role routing, and pure HTTP local runtime."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from src.domain import (
     HardwarePreset,
     HardwareProfile,
     ILocalLlmRuntimePort,
+    InstalledModelInfo,
     LoadedModelInfo,
     LocalRuntimeStatus,
     ModelPullProgress,
@@ -26,37 +27,35 @@ from src.infrastructure.persistence.sqlite_repositories import (
 )
 
 
-class _FakeLocalRuntime(ILocalLlmRuntimePort):
-    def __init__(self, *, running: bool = False) -> None:
-        self.running = running
-        self.last_env: dict[str, str] = {}
+class _FakeHttpLocalRuntime(ILocalLlmRuntimePort):
+    def __init__(self, *, online: bool = True) -> None:
+        self.online = online
 
     def get_status(self) -> LocalRuntimeStatus:
         return LocalRuntimeStatus(
-            installed=True,
-            running=self.running,
+            online=self.online,
             endpoint="http://127.0.0.1:11434",
-            gpu_detected="NVIDIA GeForce GTX 1650",
             vram_total_mb=4096,
-            vram_used_mb=320 if self.running else 0,
+            vram_used_mb=320 if self.online else 0,
             loaded_models=(
                 (LoadedModelInfo(name="nomic-embed-text", size_vram_mb=320, size_total_mb=320),)
-                if self.running
+                if self.online
                 else ()
             ),
-            available_models=("nomic-embed-text",),
+            installed_models=(
+                (
+                    InstalledModelInfo(
+                        name="nomic-embed-text:latest",
+                        size_mb=274,
+                        modified_at="2026-11-30T10:00:00Z",
+                    ),
+                )
+                if self.online
+                else ()
+            ),
         )
 
-    def start_service(self, env_overrides: dict[str, str]) -> LocalRuntimeStatus:
-        self.last_env = dict(env_overrides)
-        self.running = True
-        return self.get_status()
-
-    def stop_service(self) -> LocalRuntimeStatus:
-        self.running = False
-        return self.get_status()
-
-    def pull_model(self, model_name: str) -> ModelPullProgress:
+    def update_model(self, model_name: str) -> ModelPullProgress:
         return ModelPullProgress(
             model_name=model_name,
             status="completed",
@@ -65,11 +64,8 @@ class _FakeLocalRuntime(ILocalLlmRuntimePort):
             percent=100,
         )
 
-    def get_pull_progress(self, model_name: str) -> ModelPullProgress:
-        return self.pull_model(model_name)
-
-    def list_installed_models(self) -> list[str]:
-        return ["nomic-embed-text"]
+    def get_update_progress(self, model_name: str) -> ModelPullProgress:
+        return self.update_model(model_name)
 
     def get_hardware_presets(self) -> list[HardwarePreset]:
         return list(GTX_1650_PRESETS)
@@ -104,7 +100,7 @@ def test_role_based_router_defaults_embeddings_to_local_without_overwriting_gene
     db_path = tmp_path / "router.db"
     profiles = SqliteProviderRepository(db_path)
     routing = SqliteRoleRoutingRepository(db_path)
-    runtime = _FakeLocalRuntime(running=True)
+    runtime = _FakeHttpLocalRuntime(online=True)
     router = RoleBasedLlmRouter(profiles=profiles, routing=routing, runtime=runtime)
 
     bindings = router.get_bindings()
@@ -115,3 +111,17 @@ def test_role_based_router_defaults_embeddings_to_local_without_overwriting_gene
     updated = router.get_bindings()
     assert updated[PipelineRole.EMBEDDINGS] == "prof-ollama"
     assert updated[PipelineRole.GENERATION] == "prof-groq"
+
+
+def test_backend_src_has_no_process_management_in_local_llm() -> None:
+    root = Path(__file__).resolve().parents[2] / "src"
+    for rel in (
+        "infrastructure/llm/ollama_runtime_adapter.py",
+        "application/use_cases/local_runtime_use_cases.py",
+        "presentation/api/v1/routes_local_llm.py",
+    ):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "import subprocess" not in text
+        assert "subprocess." not in text
+        assert "Popen" not in text
+        assert "taskkill" not in text

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-Feature: Serviço Gerenciado de LLM Local (GTX 1650 4 GB VRAM) e Roteamento por Papel
+Feature: Inspeção Passiva HTTP, Atualização de Modelos e Roteamento por Papel
 
-  Scenario: Iniciar motor local otimizado, baixar preset e rotear papéis simultaneamente
-    Given uma API FastAPI com runtime Ollama simulado em GTX 1650 4 GB
-    When inicio o motor local via POST /api/v1/local-llm/start
-    Then as variáveis OLLAMA_FLASH_ATTENTION, OLLAMA_KV_CACHE_TYPE e OLLAMA_MAX_LOADED_MODELS devem ser injetadas
-    And o status deve retornar 4 presets otimizados e o serviço rodando
+  Scenario: Consultar status HTTP, cruzar presets instalados, atualizar modelo e rotear papéis
+    Given uma API FastAPI conectada a um servidor Ollama externo simulado via HTTP
+    When consulto GET /api/v1/local-llm/status
+    Then o status deve indicar online true, modelos instalados e is_installed nos presets
+    And as rotas legadas /start e /stop não devem existir
     When configuro EMBEDDINGS para prof-ollama e GENERATION para prof-groq
     Then o roteamento simultâneo deve persistir ambos os papéis sem conflito
-    When disparo o download de qwen3:4b e encerro o motor via POST /api/v1/local-llm/stop
-    Then o progresso do download deve estar disponível e o serviço deve parar liberando a VRAM
+    When disparo POST /api/v1/local-llm/models/update para qwen3:4b
+    Then o progresso da atualização deve estar disponível em GET /api/v1/local-llm/models/update/qwen3:4b

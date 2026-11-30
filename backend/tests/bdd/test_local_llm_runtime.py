@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""BDD steps for managed local LLM runtime & role routing (Stage 6)."""
+"""BDD steps for pure HTTP local LLM inspection, model update, and role routing."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pytest_bdd import given, scenarios, then, when
 from src.domain import (
     HardwarePreset,
     ILocalLlmRuntimePort,
+    InstalledModelInfo,
     LoadedModelInfo,
     LocalRuntimeStatus,
     ModelPullProgress,
@@ -23,38 +24,34 @@ from src.presentation.main import create_app
 scenarios("local_llm_runtime.feature")
 
 
-class _MockOllamaRuntime(ILocalLlmRuntimePort):
+class _MockHttpOllamaRuntime(ILocalLlmRuntimePort):
     def __init__(self) -> None:
-        self.running = False
-        self.injected_env: dict[str, str] = {}
-        self.pulls: dict[str, ModelPullProgress] = {}
+        self.updates: dict[str, ModelPullProgress] = {}
 
     def get_status(self) -> LocalRuntimeStatus:
         return LocalRuntimeStatus(
-            installed=True,
-            running=self.running,
+            online=True,
             endpoint="http://127.0.0.1:11434",
-            gpu_detected="NVIDIA GeForce GTX 1650",
             vram_total_mb=4096,
-            vram_used_mb=2800 if self.running else 0,
+            vram_used_mb=2800,
             loaded_models=(
-                (LoadedModelInfo(name="qwen3:4b", size_vram_mb=2800, size_total_mb=2800),)
-                if self.running
-                else ()
+                LoadedModelInfo(name="qwen3:4b", size_vram_mb=2800, size_total_mb=2800),
             ),
-            available_models=("nomic-embed-text",),
+            installed_models=(
+                InstalledModelInfo(
+                    name="nomic-embed-text:latest",
+                    size_mb=274,
+                    modified_at="2026-11-30T10:00:00Z",
+                ),
+                InstalledModelInfo(
+                    name="qwen3:4b",
+                    size_mb=2560,
+                    modified_at="2026-11-30T10:05:00Z",
+                ),
+            ),
         )
 
-    def start_service(self, env_overrides: dict[str, str]) -> LocalRuntimeStatus:
-        self.injected_env = dict(env_overrides)
-        self.running = True
-        return self.get_status()
-
-    def stop_service(self) -> LocalRuntimeStatus:
-        self.running = False
-        return self.get_status()
-
-    def pull_model(self, model_name: str) -> ModelPullProgress:
+    def update_model(self, model_name: str) -> ModelPullProgress:
         prog = ModelPullProgress(
             model_name=model_name,
             status="completed",
@@ -62,11 +59,11 @@ class _MockOllamaRuntime(ILocalLlmRuntimePort):
             total_bytes=2500,
             percent=100,
         )
-        self.pulls[model_name] = prog
+        self.updates[model_name] = prog
         return prog
 
-    def get_pull_progress(self, model_name: str) -> ModelPullProgress:
-        return self.pulls.get(
+    def get_update_progress(self, model_name: str) -> ModelPullProgress:
+        return self.updates.get(
             model_name,
             ModelPullProgress(
                 model_name=model_name,
@@ -77,21 +74,18 @@ class _MockOllamaRuntime(ILocalLlmRuntimePort):
             ),
         )
 
-    def list_installed_models(self) -> list[str]:
-        return ["nomic-embed-text"]
-
     def get_hardware_presets(self) -> list[HardwarePreset]:
         return list(GTX_1650_PRESETS)
 
 
 @given(
-    "uma API FastAPI com runtime Ollama simulado em GTX 1650 4 GB",
+    "uma API FastAPI conectada a um servidor Ollama externo simulado via HTTP",
     target_fixture="ctx",
 )
-def setup_local_llm_api(tmp_path: Path) -> dict[str, Any]:
-    runtime = _MockOllamaRuntime()
+def setup_pure_http_local_llm_api(tmp_path: Path) -> dict[str, Any]:
+    runtime = _MockHttpOllamaRuntime()
     container = build_container(
-        db_path=tmp_path / "local_llm.db",
+        db_path=tmp_path / "local_llm_http.db",
         assets_dir=tmp_path / "assets",
         chroma_dir=tmp_path / "chroma",
         local_runtime=runtime,
@@ -100,33 +94,30 @@ def setup_local_llm_api(tmp_path: Path) -> dict[str, Any]:
     return {"client": client, "runtime": runtime}
 
 
-@when("inicio o motor local via POST /api/v1/local-llm/start", target_fixture="start_resp")
-def start_local_engine(ctx: dict[str, Any]) -> Any:
+@when("consulto GET /api/v1/local-llm/status", target_fixture="status_resp")
+def fetch_status(ctx: dict[str, Any]) -> Any:
     client: TestClient = ctx["client"]
-    return client.post("/api/v1/local-llm/start")
+    return client.get("/api/v1/local-llm/status")
 
 
-@then(
-    "as variáveis OLLAMA_FLASH_ATTENTION, OLLAMA_KV_CACHE_TYPE e "
-    "OLLAMA_MAX_LOADED_MODELS devem ser injetadas"
-)
-def assert_env_injected(ctx: dict[str, Any], start_resp: Any) -> None:
-    runtime: _MockOllamaRuntime = ctx["runtime"]
-    assert start_resp.status_code == 200
-    assert runtime.injected_env["OLLAMA_FLASH_ATTENTION"] == "1"
-    assert runtime.injected_env["OLLAMA_KV_CACHE_TYPE"] == "q8_0"
-    assert runtime.injected_env["OLLAMA_MAX_LOADED_MODELS"] == "1"
-
-
-@then("o status deve retornar 4 presets otimizados e o serviço rodando")
-def assert_status_presets(ctx: dict[str, Any]) -> None:
-    client: TestClient = ctx["client"]
-    resp = client.get("/api/v1/local-llm/status")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["running"] is True
+@then("o status deve indicar online true, modelos instalados e is_installed nos presets")
+def assert_status_and_presets(status_resp: Any) -> None:
+    assert status_resp.status_code == 200
+    body = status_resp.json()
+    assert body["online"] is True
     assert body["vram_total_mb"] == 4096
-    assert len(body["presets"]) == 4
+    assert len(body["installed_models"]) == 2
+    by_name = {p["model_name"]: p["is_installed"] for p in body["presets"]}
+    assert by_name["nomic-embed-text"] is True
+    assert by_name["qwen3:4b"] is True
+    assert by_name["qwen2.5vl:3b"] is False
+
+
+@then("as rotas legadas /start e /stop não devem existir")
+def assert_start_stop_removed(ctx: dict[str, Any]) -> None:
+    client: TestClient = ctx["client"]
+    assert client.post("/api/v1/local-llm/start").status_code == 404
+    assert client.post("/api/v1/local-llm/stop").status_code == 404
 
 
 @when("configuro EMBEDDINGS para prof-ollama e GENERATION para prof-groq")
@@ -154,22 +145,19 @@ def assert_simultaneous_roles(ctx: dict[str, Any]) -> None:
     assert bindings["generation"] == "prof-groq"
 
 
-@when("disparo o download de qwen3:4b e encerro o motor via POST /api/v1/local-llm/stop")
-def pull_and_stop(ctx: dict[str, Any]) -> None:
+@when("disparo POST /api/v1/local-llm/models/update para qwen3:4b")
+def trigger_update(ctx: dict[str, Any]) -> None:
     client: TestClient = ctx["client"]
-    pull_resp = client.post("/api/v1/local-llm/models/pull", json={"model_name": "qwen3:4b"})
-    assert pull_resp.status_code == 200
-    stop_resp = client.post("/api/v1/local-llm/stop")
-    assert stop_resp.status_code == 200
+    resp = client.post("/api/v1/local-llm/models/update", json={"model_name": "qwen3:4b"})
+    assert resp.status_code == 200
 
 
-@then("o progresso do download deve estar disponível e o serviço deve parar liberando a VRAM")
-def assert_pull_and_stopped(ctx: dict[str, Any]) -> None:
+@then(
+    "o progresso da atualização deve estar disponível em "
+    "GET /api/v1/local-llm/models/update/qwen3:4b"
+)
+def assert_update_progress(ctx: dict[str, Any]) -> None:
     client: TestClient = ctx["client"]
-    prog_resp = client.get("/api/v1/local-llm/models/pull/qwen3:4b")
+    prog_resp = client.get("/api/v1/local-llm/models/update/qwen3:4b")
     assert prog_resp.status_code == 200
     assert prog_resp.json()["percent"] == 100
-
-    status_resp = client.get("/api/v1/local-llm/status").json()
-    assert status_resp["running"] is False
-    assert status_resp["vram_used_mb"] == 0

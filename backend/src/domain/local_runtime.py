@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Domain entities & value objects for local LLM runtime management (GTX 1650 4GB)."""
+"""Domain entities & value objects for passive local LLM inspection & hardware presets."""
 
 from __future__ import annotations
 
@@ -36,6 +36,13 @@ class LoadedModelInfo:
 
 
 @dataclass(frozen=True)
+class InstalledModelInfo:
+    name: str
+    size_mb: int
+    modified_at: str
+
+
+@dataclass(frozen=True)
 class HardwarePreset:
     model_name: str
     label: str
@@ -48,14 +55,12 @@ class HardwarePreset:
 
 @dataclass(frozen=True)
 class LocalRuntimeStatus:
-    installed: bool
-    running: bool
+    online: bool
     endpoint: str
-    gpu_detected: str
     vram_total_mb: int
     vram_used_mb: int
     loaded_models: tuple[LoadedModelInfo, ...]
-    available_models: tuple[str, ...]
+    installed_models: tuple[InstalledModelInfo, ...]
 
 
 @dataclass(frozen=True)

@@ -25,9 +25,7 @@ from src.application.use_cases.generation_use_cases import (
 )
 from src.application.use_cases.local_runtime_use_cases import (
     InspectLocalRuntimeUseCase,
-    ProvisionRecommendedModelUseCase,
-    StartLocalRuntimeUseCase,
-    StopLocalRuntimeUseCase,
+    UpdateLocalModelUseCase,
 )
 from src.application.use_cases.rag_use_cases import (
     IndexQuestionsForRagUseCase,
@@ -79,9 +77,7 @@ class ServiceContainer:
     notices_repo: SqlitePublicNoticeRepository
     attempts_repo: SqliteExamAttemptRepository
     inspect_local_llm: InspectLocalRuntimeUseCase
-    start_local_llm: StartLocalRuntimeUseCase
-    stop_local_llm: StopLocalRuntimeUseCase
-    provision_local_model: ProvisionRecommendedModelUseCase
+    update_local_model: UpdateLocalModelUseCase
     role_router: RoleBasedLlmRouter
 
 
@@ -199,9 +195,7 @@ def build_container(
         notices_repo=notices_repo,
         attempts_repo=attempts_repo,
         inspect_local_llm=InspectLocalRuntimeUseCase(runtime_port),
-        start_local_llm=StartLocalRuntimeUseCase(runtime_port),
-        stop_local_llm=StopLocalRuntimeUseCase(runtime_port),
-        provision_local_model=ProvisionRecommendedModelUseCase(runtime_port),
+        update_local_model=UpdateLocalModelUseCase(runtime_port),
         role_router=role_router,
     )
 

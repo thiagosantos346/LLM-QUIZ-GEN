@@ -61,6 +61,6 @@ class RoleBasedLlmRouter:
         if self._runtime is None:
             return False
         try:
-            return self._runtime.get_status().running
+            return self._runtime.get_status().online
         except Exception:
             return False
