@@ -4,7 +4,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import type { ExamQuestion, QuestionStatus } from "@/domain";
-import type { BatchIngestionReportDto } from "@/infrastructure";
+import type { BatchIngestionReportDto, BatchJobStatusDto, OrphanKeyDto } from "@/infrastructure";
 import { createServices, ServicesProvider, useServices, type AppServices } from "../composition/services";
 import { useAsyncData } from "../hooks/useAsyncData";
 import { AppHeader } from "./layout/AppHeader";
@@ -13,6 +13,7 @@ import { OnboardingEmptyState } from "./onboarding/OnboardingEmptyState";
 import { QualityStudio } from "./quality/QualityStudio";
 import { ProviderSettingsModal } from "./settings/ProviderSettingsModal";
 import { PublicNoticeModal } from "./settings/PublicNoticeModal";
+import { ManualPairingDialog } from "./sources/ManualPairingDialog";
 import { SourcesPanel, type SourceFilters, type UploadedSource } from "./sources/SourcesPanel";
 import { AnalyticsTab } from "./workspace/AnalyticsTab";
 import { ExamTab } from "./workspace/ExamTab";
@@ -34,6 +35,8 @@ function Notebook({ title }: { title: string }) {
     filter,
     providers,
     batchExtract,
+    listOrphanKeys,
+    pairManual,
     notices: noticeService,
     isBackendOffline,
   } = useServices();
@@ -43,6 +46,9 @@ function Notebook({ title }: { title: string }) {
   const [analyticsRevision, setAnalyticsRevision] = useState(0);
   const [topics, setTopics] = useState<readonly string[]>([]);
   const [filters, setFilters] = useState<SourceFilters>({ board: "", year: "", status: "" });
+  const [unmatchedExams, setUnmatchedExams] = useState<BatchIngestionReportDto["unmatched_exams"]>([]);
+  const [orphanKeys, setOrphanKeys] = useState<readonly OrphanKeyDto[]>([]);
+  const [pairingOpen, setPairingOpen] = useState(false);
   const [auditId, setAuditId] = useState<string | null>(null);
   const [sources, setSources] = useState<readonly UploadedSource[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -101,8 +107,11 @@ function Notebook({ title }: { title: string }) {
     setBankRevision((r) => r + 1);
   };
 
-  const handleBatchUpload = async (files: readonly File[]): Promise<BatchIngestionReportDto> => {
-    const report = await batchExtract(files);
+  const handleBatchUpload = async (
+    files: readonly File[],
+    onProgress?: (job: BatchJobStatusDto) => void
+  ): Promise<BatchIngestionReportDto> => {
+    const report = await batchExtract(files, onProgress);
     const items: UploadedSource[] = [
       ...report.matched_pairs.map((p) => ({
         name: p.exam_filename,
@@ -127,6 +136,10 @@ function Notebook({ title }: { title: string }) {
       })),
     ];
     setSources((prev) => [...prev, ...items]);
+    setUnmatchedExams((prev) => [...prev, ...report.unmatched_exams]);
+    if (report.unmatched_exams.length > 0 || report.unmatched_answer_keys.length > 0) {
+      void listOrphanKeys().then(setOrphanKeys);
+    }
     refreshBank();
     return report;
   };
@@ -201,6 +214,11 @@ function Notebook({ title }: { title: string }) {
               years={years}
               sources={sources}
               onBatchUpload={handleBatchUpload}
+              pendingPairCount={unmatchedExams.length}
+              onOpenManualPairing={() => {
+                void listOrphanKeys().then(setOrphanKeys);
+                setPairingOpen(true);
+              }}
             />
           </ResizablePanel>
         )}
@@ -299,6 +317,19 @@ function Notebook({ title }: { title: string }) {
           activeId={profiles.data?.activeId ?? null}
           onChanged={profiles.reload}
           onClose={() => setSettingsOpen(false)}
+        />
+      )}
+      {pairingOpen && (
+        <ManualPairingDialog
+          unmatchedExams={unmatchedExams}
+          orphanKeys={orphanKeys}
+          onPair={async (payload) => {
+            const res = await pairManual(payload);
+            setUnmatchedExams((prev) => prev.filter((e) => e.exam_uid !== payload.exam_uid));
+            refreshBank();
+            return res.updated_count;
+          }}
+          onClose={() => setPairingOpen(false)}
         />
       )}
     </div>

@@ -45,11 +45,39 @@ export interface BatchIngestionReportDto {
   readonly unmatched_answer_keys: ReadonlyArray<{
     readonly answer_key_filename: string;
     readonly entry_count: number;
+    readonly file_id?: string;
   }>;
   readonly knowledge_materials: ReadonlyArray<{
     readonly filename: string;
     readonly source_id: string;
   }>;
+  readonly failed_files?: ReadonlyArray<{
+    readonly filename: string;
+    readonly reason: string;
+  }>;
+}
+
+export interface BatchJobStatusDto {
+  readonly job_id: string;
+  readonly status: "running" | "completed" | "failed";
+  readonly total_files: number;
+  readonly processed_files: number;
+  readonly current_file: string;
+  readonly current_step: string;
+  readonly progress_percent: number;
+  readonly report: BatchIngestionReportDto | null;
+  readonly error: string | null;
+}
+
+export interface OrphanKeyDto {
+  readonly file_id: string;
+  readonly filename: string;
+  readonly entry_count: number;
+}
+
+export interface ManualPairResponseDto {
+  readonly exam_uid: string;
+  readonly updated_count: number;
 }
 
 export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
@@ -216,14 +244,19 @@ export class HttpExamAttemptRepository implements IExamAttemptRepository {
 export class HttpBatchExtractor {
   readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
+  private readonly pollIntervalMs: number;
 
-  constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
+  constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch; pollIntervalMs?: number } = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
     const rawFetch = options.fetchImpl ?? globalThis.fetch;
     this.fetchFn = (...args) => rawFetch(...args);
+    this.pollIntervalMs = options.pollIntervalMs ?? 600;
   }
 
-  async extractBatch(files: readonly File[]): Promise<BatchIngestionReportDto> {
+  async extractBatch(
+    files: readonly File[],
+    onProgress?: (job: BatchJobStatusDto) => void
+  ): Promise<BatchIngestionReportDto> {
     const form = new FormData();
     for (const file of files) {
       form.append("files", file);
@@ -235,6 +268,52 @@ export class HttpBatchExtractor {
     if (!resp.ok) {
       throw new Error(`Falha ao enviar lote (HTTP ${resp.status}).`);
     }
-    return (await resp.json()) as BatchIngestionReportDto;
+    const body = (await resp.json()) as BatchIngestionReportDto & { job_id?: string };
+    if (!body.job_id) {
+      return body;
+    }
+
+    const jobId = body.job_id;
+    while (true) {
+      const jobResp = await this.fetchFn(`${this.baseUrl}/api/v1/extractions/jobs/${jobId}`);
+      if (!jobResp.ok) {
+        throw new Error(`Falha ao consultar progresso do lote (HTTP ${jobResp.status}).`);
+      }
+      const job = (await jobResp.json()) as BatchJobStatusDto;
+      onProgress?.(job);
+      if (job.status === "completed" && job.report) {
+        return job.report;
+      }
+      if (job.status === "failed") {
+        throw new Error(job.error ?? "Erro no processamento do lote.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
+    }
+  }
+
+  async listOrphanKeys(): Promise<OrphanKeyDto[]> {
+    try {
+      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/extractions/orphan-keys`);
+      if (!resp.ok) return [];
+      return (await resp.json()) as OrphanKeyDto[];
+    } catch {
+      return [];
+    }
+  }
+
+  async pairManual(payload: {
+    exam_uid: string;
+    answer_key_file_id?: string;
+    answer_key_text?: string;
+  }): Promise<ManualPairResponseDto> {
+    const resp = await this.fetchFn(`${this.baseUrl}/api/v1/extractions/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      throw new Error(`Falha ao parear gabarito manualmente (HTTP ${resp.status}).`);
+    }
+    return (await resp.json()) as ManualPairResponseDto;
   }
 }

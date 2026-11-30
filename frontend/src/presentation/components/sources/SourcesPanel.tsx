@@ -4,7 +4,7 @@
 
 import { useRef, useState, type DragEvent } from "react";
 import type { QuestionStatus, SyllabusNode } from "@/domain";
-import type { BatchIngestionReportDto } from "@/infrastructure";
+import type { BatchIngestionReportDto, BatchJobStatusDto } from "@/infrastructure";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { SyllabusTree } from "./SyllabusTree";
 
@@ -32,7 +32,12 @@ export interface SourcesPanelProps {
   readonly boards: readonly string[];
   readonly years: readonly number[];
   readonly sources: readonly UploadedSource[];
-  readonly onBatchUpload: (files: readonly File[]) => Promise<BatchIngestionReportDto>;
+  readonly onBatchUpload: (
+    files: readonly File[],
+    onProgress?: (job: BatchJobStatusDto) => void
+  ) => Promise<BatchIngestionReportDto>;
+  readonly pendingPairCount?: number;
+  readonly onOpenManualPairing?: () => void;
 }
 
 const STATUS_LABEL: Record<QuestionStatus, string> = {
@@ -56,6 +61,8 @@ const selectCls =
 export function SourcesPanel(p: SourcesPanelProps) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<BatchJobStatusDto | null>(null);
+  const [failedFiles, setFailedFiles] = useState<ReadonlyArray<{ filename: string; reason: string }>>([]);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,13 +70,19 @@ export function SourcesPanel(p: SourcesPanelProps) {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
     setError(null);
+    setFailedFiles([]);
+    setProgress(null);
     setBusy(true);
     try {
-      await p.onBatchUpload(files);
+      const report = await p.onBatchUpload(files, (job) => setProgress(job));
+      if (report.failed_files && report.failed_files.length > 0) {
+        setFailedFiles(report.failed_files);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Falha na extração em lote.");
     } finally {
       setBusy(false);
+      setProgress(null);
       if (input.current) input.current.value = "";
     }
   };
@@ -114,6 +127,53 @@ export function SourcesPanel(p: SourcesPanelProps) {
             Seleção múltipla ou arraste e solte
           </span>
         </label>
+        {busy && progress && (
+          <div className="mt-2 space-y-1 rounded-xl bg-indigo-50 p-2.5 text-xs">
+            <div className="flex items-center justify-between font-medium text-indigo-800">
+              <span>
+                Processando arquivo {progress.processed_files} de {progress.total_files}
+              </span>
+              <span>{progress.progress_percent}%</span>
+            </div>
+            <div
+              role="progressbar"
+              aria-valuenow={progress.progress_percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Progresso do lote de PDFs"
+              className="h-2 w-full overflow-hidden rounded-full bg-indigo-200"
+            >
+              <div
+                className="h-full bg-indigo-600 transition-all"
+                style={{ width: `${progress.progress_percent}%` }}
+              />
+            </div>
+            {progress.current_file && (
+              <p className="truncate text-[11px] text-indigo-700">{progress.current_file}</p>
+            )}
+          </div>
+        )}
+        {failedFiles.length > 0 && (
+          <div role="status" className="mt-2 rounded-xl bg-amber-50 p-2 text-xs text-amber-800 ring-1 ring-amber-200">
+            <p className="font-semibold">{failedFiles.length} arquivo(s) com erro isolado:</p>
+            <ul className="mt-1 list-disc pl-4 text-[11px]">
+              {failedFiles.map((f) => (
+                <li key={f.filename}>
+                  {f.filename}: {f.reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {(p.pendingPairCount ?? 0) > 0 && p.onOpenManualPairing && (
+          <button
+            type="button"
+            onClick={p.onOpenManualPairing}
+            className="mt-2 w-full rounded-xl bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-200"
+          >
+            Revisar Pareamentos ({p.pendingPairCount} pendente(s))
+          </button>
+        )}
         {error && (
           <p role="alert" className="mt-2 text-xs text-red-600">
             {error}

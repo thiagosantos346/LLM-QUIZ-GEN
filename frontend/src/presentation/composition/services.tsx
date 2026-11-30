@@ -50,6 +50,9 @@ import {
   InMemoryPublicNoticeRepository,
   InMemorySyllabusRepository,
   type BatchIngestionReportDto,
+  type BatchJobStatusDto,
+  type ManualPairResponseDto,
+  type OrphanKeyDto,
 } from "@/infrastructure";
 
 export interface AppServices {
@@ -62,7 +65,16 @@ export interface AppServices {
   readonly audit: AuditQuestionQualityUseCase;
   readonly approve: ApproveGeneratedQuestionUseCase;
   readonly importPdf: ImportExamPdfMockUseCase;
-  readonly batchExtract: (files: readonly File[]) => Promise<BatchIngestionReportDto>;
+  readonly batchExtract: (
+    files: readonly File[],
+    onProgress?: (job: BatchJobStatusDto) => void
+  ) => Promise<BatchIngestionReportDto>;
+  readonly listOrphanKeys: () => Promise<OrphanKeyDto[]>;
+  readonly pairManual: (payload: {
+    exam_uid: string;
+    answer_key_file_id?: string;
+    answer_key_text?: string;
+  }) => Promise<ManualPairResponseDto>;
   readonly buildExam: BuildMockExamUseCase;
   readonly exam: RunMockExamSessionUseCase;
   readonly extractor: SyllabusExtractorService;
@@ -139,11 +151,26 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
       useHttp ? new HttpPdfExtractor() : new FakePdfExtractor(latency),
       questions
     ),
-    batchExtract: async (files: readonly File[]) => {
-      if (useHttp) return batchHttp.extractBatch(files);
+    batchExtract: async (
+      files: readonly File[],
+      onProgress?: (job: BatchJobStatusDto) => void
+    ) => {
+      if (useHttp) return batchHttp.extractBatch(files, onProgress);
       const fakePdf = new FakePdfExtractor(latency);
       const matched: Array<BatchIngestionReportDto["matched_pairs"][number]> = [];
-      for (const f of files) {
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i]!;
+        onProgress?.({
+          job_id: "local-batch",
+          status: "running",
+          total_files: files.length,
+          processed_files: i,
+          current_file: f.name,
+          current_step: "extracting",
+          progress_percent: Math.round((i / Math.max(files.length, 1)) * 100),
+          report: null,
+          error: null,
+        });
         const extracted = await fakePdf.extract(f.name, () => undefined);
         for (const q of extracted) await questions.save(q);
         matched.push({
@@ -155,13 +182,31 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
           match_score: 7.0,
         });
       }
-      return {
+      const report: BatchIngestionReportDto = {
         matched_pairs: matched,
         unmatched_exams: [],
         unmatched_answer_keys: [],
         knowledge_materials: [],
+        failed_files: [],
       };
+      onProgress?.({
+        job_id: "local-batch",
+        status: "completed",
+        total_files: files.length,
+        processed_files: files.length,
+        current_file: files[files.length - 1]?.name ?? "",
+        current_step: "done",
+        progress_percent: 100,
+        report,
+        error: null,
+      });
+      return report;
     },
+    listOrphanKeys: () => (useHttp ? batchHttp.listOrphanKeys() : Promise.resolve([])),
+    pairManual: (payload) =>
+      useHttp
+        ? batchHttp.pairManual(payload)
+        : Promise.resolve({ exam_uid: payload.exam_uid, updated_count: 0 }),
     buildExam: new BuildMockExamUseCase(questions, syllabus),
     exam: new RunMockExamSessionUseCase(questions, gateway),
     extractor,

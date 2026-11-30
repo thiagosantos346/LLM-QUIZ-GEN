@@ -40,7 +40,13 @@ const STATUS_MAP: Readonly<Record<string, QuestionStatus>> = {
   pendente_gabarito: "extracted",
 };
 
-export function mapBackendQuestion(dto: BackendQuestionDto, baseUrl: string): ExamQuestion {
+export function normalizeAssetUrl(url: string): string {
+  const idx = url.indexOf("/assets/");
+  if (idx >= 0) return url.slice(idx);
+  return url.startsWith("/") ? url : `/assets/${url}`;
+}
+
+export function mapBackendQuestion(dto: BackendQuestionDto, _baseUrl: string): ExamQuestion {
   const letters = Object.keys(dto.alternatives).sort() as AlternativeLetter[];
   const alternatives = AlternativeSet.create(
     letters.map((letter) => ({ letter, text: dto.alternatives[letter] ?? "" }))
@@ -62,7 +68,7 @@ export function mapBackendQuestion(dto: BackendQuestionDto, baseUrl: string): Ex
     associatedText: dto.associated_text ?? undefined,
     statement: dto.statement,
     images: dto.assets.map((a) => ({
-      src: a.url.startsWith("http") ? a.url : `${baseUrl}${a.url}`,
+      src: normalizeAssetUrl(a.url),
       alt: a.alt_text ?? dto.visual_description ?? `Figura ${a.filename}`,
     })),
     alternatives,

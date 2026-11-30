@@ -1,9 +1,16 @@
 ﻿// SPDX-License-Identifier: AGPL-3.0-only
 
+"use client";
+
+import { useState } from "react";
 import type { ExamQuestion } from "@/domain";
 import { RichContent } from "./RichContent";
 
+type QuestionImage = ExamQuestion["images"][number];
+
 export function QuestionBody({ question, revealAnswer = false }: { question: ExamQuestion; revealAnswer?: boolean }) {
+  const [zoomed, setZoomed] = useState<QuestionImage | null>(null);
+
   return (
     <div className="space-y-3 text-sm text-slate-800">
       {question.associatedText && (
@@ -13,8 +20,16 @@ export function QuestionBody({ question, revealAnswer = false }: { question: Exa
       )}
       <RichContent text={question.statement.raw} className="font-medium" />
       {question.images.map((img) => (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img key={img.src} src={img.src} alt={img.alt} className="max-h-52 rounded-xl border border-slate-200" />
+        <button
+          key={img.src}
+          type="button"
+          onClick={() => setZoomed(img)}
+          aria-label={`Ampliar ${img.alt}`}
+          className="block rounded-xl border border-slate-200 p-1 transition hover:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={img.src} alt={img.alt} className="max-h-52 rounded-lg object-contain" />
+        </button>
       ))}
       <ul className="space-y-1.5">
         {question.alternatives.items.map((a) => (
@@ -29,6 +44,33 @@ export function QuestionBody({ question, revealAnswer = false }: { question: Exa
           </li>
         ))}
       </ul>
+
+      {zoomed && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Visualizar imagem ampliada"
+          onClick={() => setZoomed(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-h-[90vh] max-w-4xl rounded-2xl bg-white p-4 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setZoomed(null)}
+              aria-label="Fechar imagem ampliada"
+              className="absolute right-3 top-3 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+            >
+              Fechar
+            </button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={zoomed.src} alt={zoomed.alt} className="max-h-[80vh] w-auto rounded-lg object-contain" />
+            <p className="mt-2 text-center text-xs text-slate-500">{zoomed.alt}</p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -3,11 +3,14 @@
 "use client";
 
 import { useState, type DragEvent } from "react";
-import type { BatchIngestionReportDto } from "@/infrastructure";
+import type { BatchIngestionReportDto, BatchJobStatusDto } from "@/infrastructure";
 import { MaterialIcon } from "../shared/MaterialIcon";
 
 export interface OnboardingEmptyStateProps {
-  readonly onBatchUpload: (files: readonly File[]) => Promise<BatchIngestionReportDto>;
+  readonly onBatchUpload: (
+    files: readonly File[],
+    onProgress?: (job: BatchJobStatusDto) => void
+  ) => Promise<BatchIngestionReportDto>;
   readonly onOpenNotices: () => void;
   readonly onOpenSettings: () => void;
 }
@@ -19,6 +22,7 @@ export function OnboardingEmptyState({
 }: OnboardingEmptyStateProps) {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<BatchJobStatusDto | null>(null);
   const [report, setReport] = useState<BatchIngestionReportDto | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,14 +34,16 @@ export function OnboardingEmptyState({
       return;
     }
     setError(null);
+    setProgress(null);
     setBusy(true);
     try {
-      const res = await onBatchUpload(pdfs);
+      const res = await onBatchUpload(pdfs, (job) => setProgress(job));
       setReport(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Falha ao processar lote de PDFs.");
     } finally {
       setBusy(false);
+      setProgress(null);
     }
   };
 
@@ -97,6 +103,33 @@ export function OnboardingEmptyState({
           Arraste dezenas de PDFs aqui ou clique para selecionar (provas + gabaritos fora de ordem)
         </span>
       </label>
+
+      {busy && progress && (
+        <div className="space-y-1.5 rounded-2xl bg-indigo-50 p-4 text-xs">
+          <div className="flex items-center justify-between font-semibold text-indigo-900">
+            <span>
+              Processando arquivo {progress.processed_files} de {progress.total_files}
+            </span>
+            <span>{progress.progress_percent}%</span>
+          </div>
+          <div
+            role="progressbar"
+            aria-valuenow={progress.progress_percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Progresso da importação em lote"
+            className="h-2.5 w-full overflow-hidden rounded-full bg-indigo-200"
+          >
+            <div
+              className="h-full bg-indigo-600 transition-all"
+              style={{ width: `${progress.progress_percent}%` }}
+            />
+          </div>
+          {progress.current_file && (
+            <p className="truncate text-[11px] text-indigo-700">{progress.current_file}</p>
+          )}
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="text-center text-xs text-red-600">

@@ -3,9 +3,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   FakePdfExtractor,
+  HttpBatchExtractor,
   HttpExamQuestionRepository,
   HttpPdfExtractor,
   InMemoryExamQuestionRepository,
+  normalizeAssetUrl,
   type BackendQuestionDto,
 } from "@/infrastructure";
 import { seedQuestions } from "../fixtures/seed";
@@ -39,7 +41,7 @@ describe("HttpExamQuestionRepository & HttpPdfExtractor", () => {
     const list = await repo.list();
     expect(list).toHaveLength(1);
     expect(list[0]?.id).toBe("exam-http-q1");
-    expect(list[0]?.images[0]?.src).toBe("http://localhost:8000/assets/exam-http_q1_fig1.png");
+    expect(list[0]?.images[0]?.src).toBe("/assets/exam-http_q1_fig1.png");
     expect(list[0]?.answer).toBe("B");
   });
 
@@ -79,5 +81,71 @@ describe("HttpExamQuestionRepository & HttpPdfExtractor", () => {
     });
     const fallbackOut = await offlineExtractor.extractFile(file, () => undefined);
     expect(fallbackOut).toHaveLength(2);
+  });
+
+  it("normalizes asset URLs to /assets/ and polls async batch jobs until completed", async () => {
+    expect(normalizeAssetUrl("http://localhost:8000/assets/fig1.png")).toBe("/assets/fig1.png");
+    expect(normalizeAssetUrl("/assets/fig2.png")).toBe("/assets/fig2.png");
+
+    let pollCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/extractions/batch")) {
+        return new Response(JSON.stringify({ job_id: "job-42", total_files: 2 }), { status: 202 });
+      }
+      if (url.endsWith("/api/v1/extractions/jobs/job-42")) {
+        pollCount += 1;
+        if (pollCount === 1) {
+          return new Response(
+            JSON.stringify({
+              job_id: "job-42",
+              status: "running",
+              total_files: 2,
+              processed_files: 1,
+              current_file: "prova.pdf",
+              current_step: "extracting",
+              progress_percent: 50,
+              report: null,
+              error: null,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            job_id: "job-42",
+            status: "completed",
+            total_files: 2,
+            processed_files: 2,
+            current_file: "gab.pdf",
+            current_step: "done",
+            progress_percent: 100,
+            report: {
+              matched_pairs: [],
+              unmatched_exams: [],
+              unmatched_answer_keys: [],
+              knowledge_materials: [],
+              failed_files: [],
+            },
+            error: null,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const batch = new HttpBatchExtractor({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      pollIntervalMs: 1,
+    });
+    const seen: number[] = [];
+    const report = await batch.extractBatch(
+      [new File(["%PDF"], "prova.pdf", { type: "application/pdf" })],
+      (job) => seen.push(job.progress_percent)
+    );
+    expect(seen).toEqual([50, 100]);
+    expect(report.matched_pairs).toEqual([]);
   });
 });
