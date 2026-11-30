@@ -5,8 +5,8 @@
 .DESCRIPTION
   1. Configura variáveis de ambiente otimizadas para 4 GB de VRAM (sessão e usuário no Windows).
   2. Verifica se o daemon Ollama já responde em http://127.0.0.1:11434; inicia apenas se estiver parado.
-  3. Baixa modelos ausentes via mirror rápido do Hugging Face (curl.exe -4 -C - retomável, ~5x mais rápido
-     que o registry padrão no Brasil) e registra no Ollama com os nomes oficiais via 'ollama create'.
+  3. Baixa todos os modelos ausentes via curl.exe -4 (IPv4 direto no Hugging Face CDN, retomável com -C -,
+     evitando o downloader Go lento do ollama pull) e importa via 'ollama create'.
      Use -UseOllamaRegistry para usar o registry padrão, -ForceUpdate para atualizar, ou -Skip7B para pular o 7B.
 #>
 param(
@@ -87,29 +87,46 @@ if (-not $isRunning) {
 
 $catalog = @(
     @{
-        Name   = "nomic-embed-text"
-        Method = "gguf"
-        Url    = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
-        File   = "nomic-embed-text-v1.5.Q8_0.gguf"
+        Name  = "nomic-embed-text"
+        Files = @(
+            @{
+                Url  = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.Q8_0.gguf"
+                File = "nomic-embed-text-v1.5.Q8_0.gguf"
+            }
+        )
     },
     @{
-        Name   = "qwen2.5vl:3b"
-        Method = "hf_pull"
-        HfRef  = "hf.co/unsloth/Qwen2.5-VL-3B-Instruct-GGUF:Q4_K_M"
+        Name  = "qwen2.5vl:3b"
+        Files = @(
+            @{
+                Url  = "https://huggingface.co/unsloth/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf"
+                File = "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf"
+            },
+            @{
+                Url  = "https://huggingface.co/unsloth/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/mmproj-F16.gguf"
+                File = "Qwen2.5-VL-3B-mmproj-F16.gguf"
+            }
+        )
     },
     @{
-        Name   = "qwen3:4b"
-        Method = "gguf"
-        Url    = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
-        File   = "Qwen3-4B-Q4_K_M.gguf"
+        Name  = "qwen3:4b"
+        Files = @(
+            @{
+                Url  = "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf"
+                File = "Qwen3-4B-Q4_K_M.gguf"
+            }
+        )
     }
 )
 if (-not $Skip7B) {
     $catalog += @{
-        Name   = "qwen2.5:7b"
-        Method = "gguf"
-        Url    = "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
-        File   = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+        Name  = "qwen2.5:7b"
+        Files = @(
+            @{
+                Url  = "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+                File = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+            }
+        )
     }
 }
 
@@ -145,33 +162,30 @@ if ($pending.Count -eq 0) {
             continue
         }
 
-        if ($item.Method -eq "hf_pull") {
-            Write-Host "  -> Baixando modelo multimodal via Hugging Face ($($item.HfRef))..." -ForegroundColor White
-            & $ollamaBin pull $item.HfRef
-            if ($LASTEXITCODE -eq 0) {
-                & $ollamaBin cp $item.HfRef $modelName
-                Write-Host "  [OK] $modelName registrado no Ollama." -ForegroundColor Green
-            } else {
-                Write-Warning "Falha ao baixar $($item.HfRef). Tentando registry padrão..."
-                & $ollamaBin pull $modelName
+        $downloadedPaths = @()
+        $downloadFailed = $false
+        foreach ($f in $item.Files) {
+            $ggufPath = Join-Path $cacheDir $f.File
+            Write-Host "  -> Baixando $($f.File) via curl.exe -4 (Hugging Face CDN, retomável)..." -ForegroundColor White
+            & curl.exe -4 -L -C - --progress-bar -o $ggufPath $f.Url
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Falha no download de $($f.File) (código $LASTEXITCODE). Execute novamente para retomar."
+                $downloadFailed = $true
+                break
             }
-            continue
+            $downloadedPaths += $ggufPath
         }
+        if ($downloadFailed) { continue }
 
-        $ggufPath = Join-Path $cacheDir $item.File
-        $modelfilePath = Join-Path $cacheDir "$($item.File).Modelfile"
-        Write-Host "  -> Baixando $modelName via Hugging Face CDN (retomável com curl -C -)..." -ForegroundColor White
-        & curl.exe -4 -L -C - --progress-bar -o $ggufPath $item.Url
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Falha no download de $modelName (código $LASTEXITCODE). Execute novamente para retomar de onde parou."
-            continue
-        }
+        $modelfilePath = Join-Path $cacheDir "$($modelName -replace '[:/\\]', '_').Modelfile"
+        $fromLines = ($downloadedPaths | ForEach-Object { "FROM $_" }) -join "`n"
+        "$fromLines`nPARAMETER num_ctx 4096" | Set-Content -Path $modelfilePath -Encoding UTF8
 
-        "FROM $ggufPath`nPARAMETER num_ctx 4096" | Set-Content -Path $modelfilePath -Encoding UTF8
         Write-Host "  -> Importando $modelName no Ollama..." -ForegroundColor Cyan
         & $ollamaBin create $modelName -f $modelfilePath
         if ($LASTEXITCODE -eq 0) {
-            Remove-Item -Path $ggufPath, $modelfilePath -Force -ErrorAction SilentlyContinue
+            Remove-Item -Path $downloadedPaths -Force -ErrorAction SilentlyContinue
+            Remove-Item -Path $modelfilePath -Force -ErrorAction SilentlyContinue
             Write-Host "  [OK] $modelName pronto na máquina!" -ForegroundColor Green
         } else {
             Write-Warning "Falha ao importar $modelName via Modelfile."
