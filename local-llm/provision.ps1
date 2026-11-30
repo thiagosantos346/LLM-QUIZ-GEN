@@ -167,7 +167,7 @@ if ($pending.Count -eq 0) {
         foreach ($f in $item.Files) {
             $ggufPath = Join-Path $cacheDir $f.File
             Write-Host "  -> Baixando $($f.File) via curl.exe -4 (Hugging Face CDN, retomável)..." -ForegroundColor White
-            & curl.exe -4 -L -C - --progress-bar -o $ggufPath $f.Url
+            & curl.exe -4 -L -C - -o $ggufPath $f.Url
             if ($LASTEXITCODE -ne 0) {
                 Write-Warning "Falha no download de $($f.File) (código $LASTEXITCODE). Execute novamente para retomar."
                 $downloadFailed = $true
