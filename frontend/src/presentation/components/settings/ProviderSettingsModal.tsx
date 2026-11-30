@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 "use client";
 
@@ -7,6 +7,7 @@ import { PROVIDER_PRESETS } from "@/application";
 import type { LlmProviderProfile, PipelineRole, ProviderKind } from "@/domain";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
+import { LocalLlmPanel } from "./LocalLlmPanel";
 
 const ROLES: ReadonlyArray<{ value: PipelineRole; label: string }> = [
   { value: "generator", label: "Gerador" }, { value: "blind_solver", label: "Blind Solver" }, { value: "auditor", label: "Auditor" },
@@ -30,6 +31,7 @@ const field = "w-full rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate
 
 export function ProviderSettingsModal({ profiles, activeId, onChanged, onClose }: ProviderSettingsModalProps) {
   const { providers } = useServices();
+  const [section, setSection] = useState<"profiles" | "local">("profiles");
   const [form, setForm] = useState<FormState>(empty);
   const [error, setError] = useState<string | null>(null);
   const patch = (p: Partial<FormState>) => setForm((f) => ({ ...f, ...p }));
@@ -58,9 +60,38 @@ export function ProviderSettingsModal({ profiles, activeId, onChanged, onClose }
             <MaterialIcon name="close" />
           </button>
         </div>
-        <p className="mb-4 text-xs text-slate-500">Conectores compatíveis com a API da OpenAI. Nesta etapa, as chaves ficam apenas na memória do navegador.</p>
+        <p className="mb-4 text-xs text-slate-500">Conectores compatíveis com a API da OpenAI e gerenciamento do motor local Ollama (GTX 1650 · 4 GB VRAM).</p>
 
-        <ul aria-label="Perfis configurados" className="mb-6 space-y-2">
+        <div role="tablist" aria-label="Seções de modelos" className="mb-5 flex gap-2 border-b border-slate-200 pb-3">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === "profiles"}
+            onClick={() => setSection("profiles")}
+            className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+              section === "profiles" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+            }`}
+          >
+            Perfis & Endpoints
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === "local"}
+            onClick={() => setSection("local")}
+            className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+              section === "local" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+            }`}
+          >
+            Motor Local (GTX 1650 • 4 GB VRAM)
+          </button>
+        </div>
+
+        {section === "local" ? (
+          <LocalLlmPanel profiles={profiles} onChanged={onChanged} />
+        ) : (
+          <>
+            <ul aria-label="Perfis configurados" className="mb-6 space-y-2">
           {profiles.map((p) => (
             <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-2xl p-3 text-sm ring-1 ring-slate-200">
               <div className="min-w-0 flex-1">
@@ -105,6 +136,8 @@ export function ProviderSettingsModal({ profiles, activeId, onChanged, onClose }
           </div>
           {error && <p role="alert" className="text-sm text-red-600 sm:col-span-2">{error}</p>}
         </form>
+          </>
+        )}
       </div>
     </div>
   );

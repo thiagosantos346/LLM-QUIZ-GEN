@@ -40,6 +40,7 @@ import {
   HttpBatchExtractor,
   HttpExamAttemptRepository,
   HttpExamQuestionRepository,
+  HttpLocalLlmGateway,
   HttpPdfExtractor,
   HttpProviderConfigRepository,
   HttpPublicNoticeRepository,
@@ -47,11 +48,13 @@ import {
   HttpRagCuratorGateway,
   InMemoryExamAttemptRepository,
   InMemoryExamQuestionRepository,
+  InMemoryLocalLlmGateway,
   InMemoryProviderConfigRepository,
   InMemoryPublicNoticeRepository,
   InMemorySyllabusRepository,
   type BatchIngestionReportDto,
   type BatchJobStatusDto,
+  type ILocalLlmGateway,
   type ManualPairResponseDto,
   type OrphanKeyDto,
 } from "@/infrastructure";
@@ -85,6 +88,7 @@ export interface AppServices {
   readonly recordAttempt: RecordExamAttemptUseCase;
   readonly analytics: GetPerformanceAnalyticsUseCase;
   readonly ragCurator: HttpRagCuratorGateway;
+  readonly localLlm: ILocalLlmGateway;
   readonly isBackendOffline: () => boolean;
 }
 
@@ -218,6 +222,7 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
     recordAttempt: new RecordExamAttemptUseCase(attemptsRepo),
     analytics: new GetPerformanceAnalyticsUseCase(attemptsRepo),
     ragCurator: new HttpRagCuratorGateway(),
+    localLlm: useHttp ? new HttpLocalLlmGateway() : new InMemoryLocalLlmGateway(),
     isBackendOffline: () => Boolean(httpQuestions?.isOffline || httpNotices?.isOffline),
   };
 }

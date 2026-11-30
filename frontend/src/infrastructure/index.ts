@@ -6,5 +6,6 @@ export * from "./http/HttpExamQuestionRepository";
 export * from "./http/HttpRagCuratorGateway";
 export * from "./http/HttpQuestionGeneratorGateway";
 export * from "./http/HttpWorkspaceRepositories";
+export * from "./http/HttpLocalLlmGateway";
 export * from "./gateways/FakeQuestionGeneratorGateway";
 export * from "./gateways/FakePdfExtractor";
