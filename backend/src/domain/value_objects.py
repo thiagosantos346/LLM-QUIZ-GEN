@@ -106,8 +106,10 @@ class AlternativeMap:
     items: tuple[tuple[str, LatexText], ...]
 
     @classmethod
-    def from_mapping(cls, data: Mapping[str, str]) -> AlternativeMap:
-        if len(data) < 2:
+    def from_mapping(
+        cls, data: Mapping[str, str], *, allow_incomplete: bool = False
+    ) -> AlternativeMap:
+        if not allow_incomplete and len(data) < 2:
             raise ValueError("At least 2 alternatives are required.")
         normalized: list[tuple[str, LatexText]] = []
         seen_keys: set[str] = set()
@@ -138,6 +140,9 @@ class AssetReference:
     filename: str
     url: str
     alt_text: str | None = None
+    column: int | None = None
+    y0: float | None = None
+    y1: float | None = None
 
 
 @dataclass(frozen=True)

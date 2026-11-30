@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Strategy Pattern for agnostic exam question segmentation."""
+"""Strategy Pattern for layout-aware exam question segmentation."""
 
 from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 from src.domain import (
     AlternativeMap,
@@ -17,15 +18,38 @@ from src.domain import (
 )
 
 _ASSOC_HEADER_RE = re.compile(
-    r"(?:texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?"
-    r"|leia\s+o\s+texto.*?quest[õo]es?)\s*(\d+)\s*(?:a|ate|até|-|e)\s*(\d+)",
+    r"(?:Aten[çc][ãa]o\s*:\s*As\s+quest[õo]es\s+de\s+n[úu]meros\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+)"
+    r"|Texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+)"
+    r"|Leia\s+o\s+texto(?:\s+abaixo)?\s+para\s+responder\s+(?:às|as)\s+quest[õo]es?\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+))",
     re.IGNORECASE,
 )
+
 _QUESTION_HEADER_RE = re.compile(
-    r"^\s*(?:QUEST[ÃA]O\s+(\d+)|(\d{1,3})\s*[\.\)\-])\s*(.*)$",
-    re.IGNORECASE,
+    r"^\s*(?:(?:QUEST[ÃA]O|Quest[ãa]o)\s*(\d{1,3})\b\s*[:.\-–]?\s*(.*)"
+    r"|(\d{1,3})\.\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ“\"(\d])(.*))$",
 )
-_ALT_RE = re.compile(r"^\s*\(?([A-E])\)?\s*[\)\.\-:]\s+(.+)$")
+
+_PAREN_ALT_SPLIT_RE = re.compile(r"(?:^|\n|\s{2,})\(([A-E])\)\s+")
+_ALPHA_ALT_SPLIT_RE = re.compile(r"(?:^|\n)([A-E])[\)\.]\s+")
+
+
+@dataclass(frozen=True)
+class SharedContextBlock:
+    start_number: int
+    end_number: int
+    text: str
+    assets: tuple[AssetReference, ...] = ()
+
+
+@dataclass(frozen=True)
+class _PositionedLine:
+    text: str
+    page_number: int
+    column: int | None
+    y0: float | None
+    y1: float | None
+    page_assets: tuple[AssetReference, ...]
+    has_spatial: bool
 
 
 class IExamParserStrategy(ABC):
@@ -42,7 +66,7 @@ class IExamParserStrategy(ABC):
 
 
 class GenericExamParserStrategy(IExamParserStrategy):
-    """Deterministic segmenter handling associated text ranges, A-E / Certo-Errado and assets."""
+    """Deterministic segmenter handling SharedContextBlock, A-E splitting and spatial assets."""
 
     def segment(
         self,
@@ -51,68 +75,128 @@ class GenericExamParserStrategy(IExamParserStrategy):
         metadata: BoardMetadata,
         answer_key: dict[int, AnswerKeyEntry] | None = None,
     ) -> list[ExtractedQuestion]:
-        full_lines: list[tuple[str, tuple[AssetReference, ...]]] = []
-        for page in pages:
-            for line in page.markdown_text.splitlines():
-                full_lines.append((line, page.assets))
+        lines = self._flatten_pages(pages)
+        associated_blocks: list[SharedContextBlock] = []
+        raw_questions: list[
+            tuple[int, list[str], int, int | None, float | None, bool, tuple[AssetReference, ...]]
+        ] = []
 
-        associated_ranges: list[tuple[int, int, str]] = []
-        raw_blocks: list[tuple[int, list[str], tuple[AssetReference, ...]]] = []
+        current_assoc: tuple[int, int, list[str], int, int | None, float | None] | None = None
+        current_q: (
+            tuple[int, list[str], int, int | None, float | None, bool, set[AssetReference]] | None
+        ) = None
 
-        current_assoc: tuple[int, int, list[str]] | None = None
-        current_q: tuple[int, list[str], set[AssetReference]] | None = None
-
-        def flush_assoc() -> None:
+        def flush_assoc(end_y: float | None = None) -> None:
             nonlocal current_assoc
             if current_assoc is not None:
-                start_n, end_n, buf = current_assoc
+                start_n, end_n, buf, pg, col, y0 = current_assoc
                 body = "\n".join(buf).strip()
                 if body:
-                    associated_ranges.append((start_n, end_n, body))
+                    shared_assets = self._collect_assets_in_span(pages, pg, col, y0, end_y)
+                    associated_blocks.append(
+                        SharedContextBlock(
+                            start_number=start_n,
+                            end_number=end_n,
+                            text=body,
+                            assets=shared_assets,
+                        )
+                    )
                 current_assoc = None
 
         def flush_q() -> None:
             nonlocal current_q
             if current_q is not None:
-                num, buf, asset_set = current_q
-                raw_blocks.append((num, buf, tuple(sorted(asset_set, key=lambda a: a.filename))))
+                num, buf, pg, col, y0, has_sp, legacy_assets = current_q
+                raw_questions.append(
+                    (
+                        num,
+                        buf,
+                        pg,
+                        col,
+                        y0,
+                        has_sp,
+                        tuple(sorted(legacy_assets, key=lambda a: a.filename)),
+                    )
+                )
                 current_q = None
 
-        for line, page_assets in full_lines:
-            assoc_match = _ASSOC_HEADER_RE.search(line)
+        for item in lines:
+            assoc_match = _ASSOC_HEADER_RE.search(item.text)
             if assoc_match:
                 flush_q()
-                flush_assoc()
-                start_n = int(assoc_match.group(1))
-                end_n = int(assoc_match.group(2))
-                current_assoc = (min(start_n, end_n), max(start_n, end_n), [])
+                flush_assoc(item.y0)
+                g = [grp for grp in assoc_match.groups() if grp is not None]
+                s_n, e_n = int(g[0]), int(g[1])
+                current_assoc = (
+                    min(s_n, e_n),
+                    max(s_n, e_n),
+                    [],
+                    item.page_number,
+                    item.column,
+                    item.y0,
+                )
                 continue
 
-            q_match = _QUESTION_HEADER_RE.match(line)
-            if q_match and not _ALT_RE.match(line):
-                flush_assoc()
+            q_match = _QUESTION_HEADER_RE.match(item.text)
+            if q_match:
+                flush_assoc(item.y0)
                 flush_q()
-                num = int(q_match.group(1) or q_match.group(2))
-                tail = (q_match.group(3) or "").strip()
+                num = int(q_match.group(1) or q_match.group(3))
+                tail = (q_match.group(2) if q_match.group(1) else q_match.group(4) or "").strip()
                 buf = [tail] if tail else []
-                current_q = (num, buf, set(page_assets))
+                legacy = set() if item.has_spatial else set(item.page_assets)
+                current_q = (
+                    num,
+                    buf,
+                    item.page_number,
+                    item.column,
+                    item.y0,
+                    item.has_spatial,
+                    legacy,
+                )
                 continue
 
             if current_q is not None:
-                current_q[1].append(line)
-                current_q[2].update(page_assets)
+                current_q[1].append(item.text)
+                if not item.has_spatial:
+                    current_q[6].update(item.page_assets)
             elif current_assoc is not None:
-                current_assoc[2].append(line)
+                current_assoc[2].append(item.text)
 
         flush_assoc()
         flush_q()
 
         questions: list[ExtractedQuestion] = []
-        for num, lines, assets in raw_blocks:
-            statement_text, alts = self._split_statement_and_alternatives(lines)
+        for idx, (num, q_lines, pg, col, y0, has_sp, legacy_assets) in enumerate(raw_questions):
+            statement_text, alts, warning = self._split_statement_and_alternatives(
+                q_lines, metadata.board
+            )
             if not statement_text:
                 continue
-            assoc_text = self._find_associated_text(num, associated_ranges)
+
+            assoc_matches = [
+                b for b in associated_blocks if b.start_number <= num <= b.end_number
+            ]
+            assoc_text = (
+                "\n\n".join(b.text for b in assoc_matches) if assoc_matches else None
+            )
+
+            if has_sp:
+                end_y: float | None = None
+                for nxt_num, _nl, n_pg, n_col, n_y0, _nsp, _la in raw_questions[idx + 1 :]:
+                    _ = nxt_num
+                    if n_pg == pg and n_col == col and n_y0 is not None:
+                        end_y = n_y0
+                        break
+                q_assets = list(self._collect_assets_in_span(pages, pg, col, y0, end_y))
+                for b in assoc_matches:
+                    for a in b.assets:
+                        if a not in q_assets:
+                            q_assets.append(a)
+                resolved_assets = tuple(q_assets)
+            else:
+                resolved_assets = legacy_assets
+
             uid = f"{exam_uid}-q{num}"
             entry = answer_key.get(num) if answer_key else None
             q = ExtractedQuestion(
@@ -123,40 +207,124 @@ class GenericExamParserStrategy(IExamParserStrategy):
                 associated_text=assoc_text,
                 statement=LatexText(statement_text),
                 alternatives=alts,
-                assets=assets,
+                assets=resolved_assets,
+                extraction_warning=warning,
             )
             if entry is not None:
                 q = q.with_answer_key(entry)
             questions.append(q)
         return questions
 
-    def _find_associated_text(
-        self, number: int, ranges: list[tuple[int, int, str]]
-    ) -> str | None:
-        matches = [body for start, end, body in ranges if start <= number <= end]
-        return "\n\n".join(matches) if matches else None
+    def _flatten_pages(self, pages: list[ParsedPage]) -> list[_PositionedLine]:
+        out: list[_PositionedLine] = []
+        for page in pages:
+            if page.blocks:
+                for blk in page.blocks:
+                    for ln in blk.text.splitlines():
+                        out.append(
+                            _PositionedLine(
+                                text=ln,
+                                page_number=page.page_number,
+                                column=blk.column,
+                                y0=blk.y0,
+                                y1=blk.y1,
+                                page_assets=page.assets,
+                                has_spatial=True,
+                            )
+                        )
+            else:
+                for ln in page.markdown_text.splitlines():
+                    out.append(
+                        _PositionedLine(
+                            text=ln,
+                            page_number=page.page_number,
+                            column=None,
+                            y0=None,
+                            y1=None,
+                            page_assets=page.assets,
+                            has_spatial=False,
+                        )
+                    )
+        return out
+
+    def _collect_assets_in_span(
+        self,
+        pages: list[ParsedPage],
+        page_number: int,
+        column: int | None,
+        y0: float | None,
+        y1: float | None,
+    ) -> tuple[AssetReference, ...]:
+        page = next((p for p in pages if p.page_number == page_number), None)
+        if page is None or not page.assets or y0 is None:
+            return ()
+        matched: list[AssetReference] = []
+        for asset in page.assets:
+            if asset.y0 is None or asset.y1 is None:
+                continue
+            if (
+                column is not None
+                and asset.column is not None
+                and asset.column != 0
+                and column != 0
+                and asset.column != column
+            ):
+                continue
+            img_center = (asset.y0 + asset.y1) / 2.0
+            if img_center >= y0 - 8.0 and (y1 is None or img_center < y1):
+                matched.append(asset)
+        return tuple(matched)
 
     def _split_statement_and_alternatives(
-        self, lines: list[str]
-    ) -> tuple[str, AlternativeMap]:
-        stmt_lines: list[str] = []
-        alts: dict[str, str] = {}
-        current_key: str | None = None
+        self, lines: list[str], board: str
+    ) -> tuple[str, AlternativeMap, str | None]:
+        body = "\n".join(line.strip() for line in lines if line.strip()).strip()
+        if not body:
+            return "", AlternativeMap(items=()), "alternativas_incompletas"
 
-        for raw in lines:
-            m = _ALT_RE.match(raw)
-            if m:
-                current_key = m.group(1).upper()
-                alts[current_key] = m.group(2).strip()
-            elif current_key is not None and raw.strip():
-                alts[current_key] = f"{alts[current_key]} {raw.strip()}"
-            elif current_key is None and raw.strip():
-                stmt_lines.append(raw.strip())
-
+        alts, stmt = self._extract_with_regex(body, _PAREN_ALT_SPLIT_RE)
         if len(alts) < 2:
-            alts = {"A": "Certo", "B": "Errado"}
+            alts2, stmt2 = self._extract_with_regex(body, _ALPHA_ALT_SPLIT_RE)
+            if len(alts2) > len(alts):
+                alts, stmt = alts2, stmt2
 
-        return "\n".join(stmt_lines).strip(), AlternativeMap.from_mapping(alts)
+        if len(alts) >= 2:
+            return stmt, AlternativeMap.from_mapping(alts), None
+
+        low_board = board.lower()
+        low_body = body.lower()
+        is_cebraspe = (
+            "cebraspe" in low_board
+            or "cespe" in low_board
+            or ("certo" in low_body and "errado" in low_body)
+            or "julgue o item" in low_body
+            or "julgue os itens" in low_body
+        )
+        if is_cebraspe:
+            return body, AlternativeMap.from_mapping({"A": "Certo", "B": "Errado"}), None
+
+        return (
+            stmt or body,
+            AlternativeMap.from_mapping(alts, allow_incomplete=True),
+            "alternativas_incompletas",
+        )
+
+    def _extract_with_regex(
+        self, body: str, pattern: re.Pattern[str]
+    ) -> tuple[dict[str, str], str]:
+        matches = list(pattern.finditer(body))
+        if not matches:
+            return {}, body
+        stmt = body[: matches[0].start()].strip()
+        alts: dict[str, str] = {}
+        for idx, m in enumerate(matches):
+            key = m.group(1).upper()
+            val_start = m.end()
+            val_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(body)
+            val = " ".join(body[val_start:val_end].split()).strip()
+            if key not in alts and val:
+                alts[key] = val
+        return alts, stmt
 
 
 class TwoColumnExamParserStrategy(GenericExamParserStrategy):

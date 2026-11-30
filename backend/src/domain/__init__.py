@@ -44,6 +44,7 @@ from src.domain.ports import (
     IWebParserPort,
     LexicalHit,
     ParsedPage,
+    ParsedTextBlock,
     VectorHit,
 )
 from src.domain.value_objects import (
@@ -94,6 +95,7 @@ __all__ = [
     "LocalRuntimeStatus",
     "ModelPullProgress",
     "ParsedPage",
+    "ParsedTextBlock",
     "PipelineRole",
     "ProviderKind",
     "PyramidMatchResult",

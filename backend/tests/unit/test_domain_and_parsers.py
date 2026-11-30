@@ -95,7 +95,7 @@ def test_segmenter_links_shared_associated_text_and_answer_key() -> None:
     questions = GenericExamParserStrategy().segment(
         pages=pages,
         exam_uid="exam-1",
-        metadata=BoardMetadata(board="FGV", year=2025),
+        metadata=BoardMetadata(board="CEBRASPE", year=2025),
         answer_key=key,
     )
     assert len(questions) == 2

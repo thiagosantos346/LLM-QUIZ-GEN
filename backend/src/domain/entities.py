@@ -51,6 +51,7 @@ class ExtractedQuestion:
     status: QuestionStatus = "pendente_gabarito"
     assets: tuple[AssetReference, ...] = ()
     visual_description: str | None = None
+    extraction_warning: str | None = None
 
     def __post_init__(self) -> None:
         if not self.uid.strip():

@@ -24,12 +24,23 @@ from src.domain.value_objects import AlternativeMap, AssetReference
 
 
 @dataclass(frozen=True)
+class ParsedTextBlock:
+    """Positioned text block emitted by layout-aware PDF parsers."""
+
+    text: str
+    column: int
+    y0: float
+    y1: float
+
+
+@dataclass(frozen=True)
 class ParsedPage:
     """Normalized page representation returned by PDF parser adapters."""
 
     page_number: int
     markdown_text: str
     assets: tuple[AssetReference, ...] = ()
+    blocks: tuple[ParsedTextBlock, ...] = ()
 
 
 class IQuestionRepository(ABC):
