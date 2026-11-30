@@ -90,6 +90,7 @@ export interface AppServices {
   readonly ragCurator: HttpRagCuratorGateway;
   readonly localLlm: ILocalLlmGateway;
   readonly isBackendOffline: () => boolean;
+  readonly getBackendApiError?: () => string | null;
 }
 
 export interface CreateServicesOptions {
@@ -224,6 +225,7 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
     ragCurator: new HttpRagCuratorGateway(),
     localLlm: useHttp ? new HttpLocalLlmGateway() : new InMemoryLocalLlmGateway(),
     isBackendOffline: () => Boolean(httpQuestions?.isOffline || httpNotices?.isOffline),
+    getBackendApiError: () => httpQuestions?.lastApiError ?? httpNotices?.lastApiError ?? null,
   };
 }
 

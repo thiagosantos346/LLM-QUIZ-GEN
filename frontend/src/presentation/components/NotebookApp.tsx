@@ -41,6 +41,7 @@ function Notebook({ title }: { title: string }) {
     pairManual,
     notices: noticeService,
     isBackendOffline,
+    getBackendApiError,
   } = useServices();
   const [tab, setTab] = useState<TabId>("exam");
   const [focusMode, setFocusMode] = useState(false);
@@ -160,6 +161,7 @@ function Notebook({ title }: { title: string }) {
     (notices.data?.length ?? 0) === 0;
 
   const offline = isBackendOffline();
+  const apiError = getBackendApiError?.() ?? null;
 
   return (
     <div className="flex h-screen flex-col gap-3 bg-[#f0f4f9] p-3" data-focus-mode={focusMode ? "true" : "false"}>
@@ -193,6 +195,26 @@ function Notebook({ title }: { title: string }) {
             className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-amber-900 ring-1 ring-amber-300 hover:bg-amber-100"
           >
             Reconectar
+          </button>
+        </div>
+      )}
+      {!focusMode && !offline && apiError && (
+        <div
+          role="alert"
+          aria-label="Erro de API"
+          className="mx-2 flex items-center justify-between gap-2 rounded-2xl bg-red-50 px-4 py-2 text-xs font-medium text-red-900 ring-1 ring-red-200"
+        >
+          <span>{apiError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              all.reload();
+              notices.reload();
+              matches.reload();
+            }}
+            className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-red-900 ring-1 ring-red-300 hover:bg-red-100"
+          >
+            Tentar novamente
           </button>
         </div>
       )}

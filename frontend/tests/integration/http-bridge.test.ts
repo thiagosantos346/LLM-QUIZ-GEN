@@ -2,6 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
+  checkBackendHealth,
   FakePdfExtractor,
   HttpBatchExtractor,
   HttpExamQuestionRepository,
@@ -173,5 +174,42 @@ describe("HttpExamQuestionRepository & HttpPdfExtractor", () => {
       expect.objectContaining({ method: "DELETE" })
     );
     expect(await fallback.list()).toHaveLength(0);
+  });
+
+  it("distinguishes HTTP 500 route errors from Backend Offline and verifies /health retries", async () => {
+    const repo = new HttpExamQuestionRepository({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: vi.fn(
+        async () =>
+          new Response(JSON.stringify({ detail: "Erro interno no SQLite" }), { status: 500 })
+      ) as unknown as typeof fetch,
+      fallback: new InMemoryExamQuestionRepository([], { latencyMs: 0 }),
+    });
+    await repo.list();
+    expect(repo.isOffline).toBe(false);
+    expect(repo.lastApiError).toContain("Erro na rota /api/v1/questions (HTTP 500)");
+    expect(repo.lastApiError).toContain("Erro interno no SQLite");
+
+    let calls = 0;
+    const okHealth = await checkBackendHealth(
+      "http://127.0.0.1:8000",
+      vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("transient");
+        return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
+      }) as unknown as typeof fetch,
+      { timeoutMs: 500, retries: 2 }
+    );
+    expect(okHealth).toBe(true);
+    expect(calls).toBe(2);
+
+    const downHealth = await checkBackendHealth(
+      "http://127.0.0.1:8000",
+      vi.fn(async () => {
+        throw new Error("ECONNREFUSED");
+      }) as unknown as typeof fetch,
+      { timeoutMs: 100, retries: 1 }
+    );
+    expect(downHealth).toBe(false);
   });
 });

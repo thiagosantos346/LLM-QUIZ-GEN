@@ -14,6 +14,7 @@ import {
 } from "@/domain";
 import { FakeQuestionGeneratorGateway } from "../gateways/FakeQuestionGeneratorGateway";
 import { InMemoryProviderConfigRepository } from "../repositories/InMemoryRepositories";
+import { resolveDefaultBaseUrl } from "./apiClient";
 
 export interface BackendDraftDto {
   readonly id: string;
@@ -85,7 +86,7 @@ export class HttpQuestionGeneratorGateway implements IQuestionGeneratorGateway {
       fallback?: FakeQuestionGeneratorGateway;
     } = {}
   ) {
-    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
     const rawFetch = options.fetchImpl ?? globalThis.fetch;
     this.fetchFn = (...args) => rawFetch(...args);
     this.fallback = options.fallback ?? new FakeQuestionGeneratorGateway();
@@ -177,7 +178,7 @@ export class HttpProviderConfigRepository implements IProviderConfigRepository {
       fallback?: InMemoryProviderConfigRepository;
     } = {}
   ) {
-    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
     const rawFetch = options.fetchImpl ?? globalThis.fetch;
     this.fetchFn = (...args) => rawFetch(...args);
     this.fallback = options.fallback ?? new InMemoryProviderConfigRepository();

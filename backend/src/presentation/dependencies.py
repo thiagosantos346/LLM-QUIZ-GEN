@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,9 +58,12 @@ from src.infrastructure.rag.openai_embeddings import (
 )
 from src.infrastructure.rag.vector_store import ChromaVectorStoreAdapter
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class ServiceContainer:
+    db_path: Path
     assets_dir: Path
     extract_pdf: ExtractExamFromPdfUseCase
     extract_url: ExtractExamFromUrlUseCase
@@ -140,7 +145,10 @@ def build_container(
     rag_match = MapSyllabusToQuestionsUseCase(q_repo, embedder, vector_store, lexical_search)
     rag_recommend = RecommendStudyPyramidUseCase(rag_match)
     if q_repo.list_all():
-        rag_index.execute()
+        try:
+            rag_index.execute()
+        except Exception as exc:
+            logger.warning("Startup RAG reindex skipped (external service unavailable): %s", exc)
 
     extract_pdf_uc = ExtractExamFromPdfUseCase(
         pdf_parser=DoclingPdfParserAdapter(),
@@ -155,6 +163,7 @@ def build_container(
     job_manager = BatchJobManager()
 
     return ServiceContainer(
+        db_path=resolved_db,
         assets_dir=resolved_assets,
         extract_pdf=extract_pdf_uc,
         extract_url=ExtractExamFromUrlUseCase(
@@ -198,6 +207,12 @@ def build_container(
         update_local_model=UpdateLocalModelUseCase(runtime_port),
         role_router=role_router,
     )
+
+
+def check_sqlite_health(db_path: Path) -> bool:
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT 1").fetchone()
+    return row is not None and row[0] == 1
 
 
 _container: ServiceContainer | None = None

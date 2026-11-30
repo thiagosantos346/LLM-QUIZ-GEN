@@ -11,6 +11,7 @@ import {
 import type { IExamPdfExtractor, PdfExtractionProgress } from "@/application";
 import { FakePdfExtractor } from "../gateways/FakePdfExtractor";
 import { InMemoryExamQuestionRepository } from "../repositories/InMemoryRepositories";
+import { ApiHttpError, readApiErrorDetail, resolveDefaultBaseUrl } from "./apiClient";
 
 export interface BackendQuestionDto {
   readonly uid: string;
@@ -94,9 +95,10 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
   private readonly fetchFn: typeof fetch;
   private readonly fallback: InMemoryExamQuestionRepository;
   private offline = false;
+  private apiError: string | null = null;
 
   constructor(options: HttpRepositoryOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
     const rawFetch = options.fetchImpl ?? globalThis.fetch;
     this.fetchFn = (...args) => rawFetch(...args);
     this.fallback = options.fallback ?? new InMemoryExamQuestionRepository([]);
@@ -104,6 +106,10 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
 
   get isOffline(): boolean {
     return this.offline;
+  }
+
+  get lastApiError(): string | null {
+    return this.apiError;
   }
 
   async save(question: ExamQuestion): Promise<void> {
@@ -131,8 +137,13 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
       if (filter.board) params.set("board", filter.board);
       const qs = params.toString();
       const resp = await this.fetchFn(`${this.baseUrl}/api/v1/questions${qs ? `?${qs}` : ""}`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       this.offline = false;
+      if (!resp.ok) {
+        const detail = await readApiErrorDetail(resp);
+        this.apiError = new ApiHttpError("/api/v1/questions", resp.status, detail).message;
+        return this.fallback.list(filter);
+      }
+      this.apiError = null;
       const dtos = (await resp.json()) as BackendQuestionDto[];
       for (const dto of dtos) {
         await this.fallback.save(mapBackendQuestion(dto, this.baseUrl));
@@ -168,7 +179,7 @@ export class HttpPdfExtractor implements IExamPdfExtractor {
   private readonly fallback: FakePdfExtractor;
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch; fallback?: FakePdfExtractor } = {}) {
-    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
     const rawFetch = options.fetchImpl ?? globalThis.fetch;
     this.fetchFn = (...args) => rawFetch(...args);
     this.fallback = options.fallback ?? new FakePdfExtractor();

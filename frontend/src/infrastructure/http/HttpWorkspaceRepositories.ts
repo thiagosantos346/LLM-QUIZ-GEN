@@ -8,6 +8,7 @@ import {
   type IExamAttemptRepository,
   type IPublicNoticeRepository,
 } from "@/domain";
+import { ApiHttpError, readApiErrorDetail, resolveDefaultBaseUrl } from "./apiClient";
 
 interface PlainNode {
   readonly id: string;
@@ -85,9 +86,10 @@ export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
   private readonly fetchFn: typeof fetch;
   private readonly cache = new Map<string, PublicNotice>();
   private offline = false;
+  private apiError: string | null = null;
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
-    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
     const rawFetch = options.fetchImpl ?? globalThis.fetch;
     this.fetchFn = (...args) => rawFetch(...args);
   }
@@ -96,11 +98,20 @@ export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
     return this.offline;
   }
 
+  get lastApiError(): string | null {
+    return this.apiError;
+  }
+
   async list(): Promise<readonly PublicNotice[]> {
     try {
       const resp = await this.fetchFn(`${this.baseUrl}/api/v1/public-notices`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       this.offline = false;
+      if (!resp.ok) {
+        const detail = await readApiErrorDetail(resp);
+        this.apiError = new ApiHttpError("/api/v1/public-notices", resp.status, detail).message;
+        return [...this.cache.values()];
+      }
+      this.apiError = null;
       const items = (await resp.json()) as Array<{
         id: string;
         title: string;
@@ -169,7 +180,7 @@ export class HttpExamAttemptRepository implements IExamAttemptRepository {
   private readonly cache = new Map<string, ExamAttemptRecord>();
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
-    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
     const rawFetch = options.fetchImpl ?? globalThis.fetch;
     this.fetchFn = (...args) => rawFetch(...args);
   }
@@ -247,7 +258,7 @@ export class HttpBatchExtractor {
   private readonly pollIntervalMs: number;
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch; pollIntervalMs?: number } = {}) {
-    this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
+    this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
     const rawFetch = options.fetchImpl ?? globalThis.fetch;
     this.fetchFn = (...args) => rawFetch(...args);
     this.pollIntervalMs = options.pollIntervalMs ?? 600;

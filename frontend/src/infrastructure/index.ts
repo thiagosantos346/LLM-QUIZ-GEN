@@ -2,6 +2,7 @@
 
 export * from "./repositories/InMemoryRepositories";
 export * from "./repositories/InMemoryAnalyticsRepositories";
+export * from "./http/apiClient";
 export * from "./http/HttpExamQuestionRepository";
 export * from "./http/HttpRagCuratorGateway";
 export * from "./http/HttpQuestionGeneratorGateway";

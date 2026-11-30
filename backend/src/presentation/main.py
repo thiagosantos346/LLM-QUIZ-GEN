@@ -16,7 +16,12 @@ from src.presentation.api.v1.routes_providers import router as providers_router
 from src.presentation.api.v1.routes_questions import router as questions_router
 from src.presentation.api.v1.routes_rag import router as rag_router
 from src.presentation.api.v1.routes_workspace import router as workspace_router
-from src.presentation.dependencies import ServiceContainer, build_container, set_container
+from src.presentation.dependencies import (
+    ServiceContainer,
+    build_container,
+    check_sqlite_health,
+    set_container,
+)
 
 
 def create_app(container: ServiceContainer | None = None) -> FastAPI:
@@ -31,7 +36,11 @@ def create_app(container: ServiceContainer | None = None) -> FastAPI:
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_origins=[
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://[::1]:3000",
+        ],
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -43,8 +52,14 @@ def create_app(container: ServiceContainer | None = None) -> FastAPI:
     )
 
     @app.get("/health")
+    @app.get("/api/v1/health")
     def health() -> dict[str, str]:
-        return {"status": "ok"}
+        db_ok = check_sqlite_health(resolved.db_path)
+        return {
+            "status": "ok",
+            "database": "ok" if db_ok else "error",
+            "version": "1.0.0",
+        }
 
     app.include_router(extractions_router)
     app.include_router(questions_router)
