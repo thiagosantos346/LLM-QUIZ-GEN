@@ -86,7 +86,8 @@ export class HttpQuestionGeneratorGateway implements IQuestionGeneratorGateway {
     } = {}
   ) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
-    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const rawFetch = options.fetchImpl ?? globalThis.fetch;
+    this.fetchFn = (...args) => rawFetch(...args);
     this.fallback = options.fallback ?? new FakeQuestionGeneratorGateway();
   }
 
@@ -177,7 +178,8 @@ export class HttpProviderConfigRepository implements IProviderConfigRepository {
     } = {}
   ) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
-    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const rawFetch = options.fetchImpl ?? globalThis.fetch;
+    this.fetchFn = (...args) => rawFetch(...args);
     this.fallback = options.fallback ?? new InMemoryProviderConfigRepository();
   }
 

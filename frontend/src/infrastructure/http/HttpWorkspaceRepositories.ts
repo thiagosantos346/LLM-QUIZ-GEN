@@ -60,7 +60,8 @@ export class HttpPublicNoticeRepository implements IPublicNoticeRepository {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
-    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const rawFetch = options.fetchImpl ?? globalThis.fetch;
+    this.fetchFn = (...args) => rawFetch(...args);
   }
 
   get isOffline(): boolean {
@@ -141,7 +142,8 @@ export class HttpExamAttemptRepository implements IExamAttemptRepository {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
-    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const rawFetch = options.fetchImpl ?? globalThis.fetch;
+    this.fetchFn = (...args) => rawFetch(...args);
   }
 
   async list(editalId?: string): Promise<readonly ExamAttemptRecord[]> {
@@ -217,7 +219,8 @@ export class HttpBatchExtractor {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
-    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const rawFetch = options.fetchImpl ?? globalThis.fetch;
+    this.fetchFn = (...args) => rawFetch(...args);
   }
 
   async extractBatch(files: readonly File[]): Promise<BatchIngestionReportDto> {

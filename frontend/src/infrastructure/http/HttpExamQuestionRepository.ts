@@ -91,7 +91,8 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
 
   constructor(options: HttpRepositoryOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
-    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const rawFetch = options.fetchImpl ?? globalThis.fetch;
+    this.fetchFn = (...args) => rawFetch(...args);
     this.fallback = options.fallback ?? new InMemoryExamQuestionRepository([]);
   }
 
@@ -144,7 +145,8 @@ export class HttpPdfExtractor implements IExamPdfExtractor {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch; fallback?: FakePdfExtractor } = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
-    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const rawFetch = options.fetchImpl ?? globalThis.fetch;
+    this.fetchFn = (...args) => rawFetch(...args);
     this.fallback = options.fallback ?? new FakePdfExtractor();
   }
 

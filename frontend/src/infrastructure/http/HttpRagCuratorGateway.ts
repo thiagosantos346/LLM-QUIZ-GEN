@@ -31,7 +31,8 @@ export class HttpRagCuratorGateway {
 
   constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}) {
     this.baseUrl = (options.baseUrl ?? "http://localhost:8000").replace(/\/+$/, "");
-    this.fetchFn = options.fetchImpl ?? globalThis.fetch;
+    const rawFetch = options.fetchImpl ?? globalThis.fetch;
+    this.fetchFn = (...args) => rawFetch(...args);
   }
 
   async matchSyllabus(
