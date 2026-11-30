@@ -86,3 +86,8 @@ CREATE TABLE IF NOT EXISTS exam_attempts (
   breakdown_by_topic_json TEXT NOT NULL,
   distractor_errors_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS llm_role_bindings (
+  role TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL
+);

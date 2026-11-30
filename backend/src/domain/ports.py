@@ -14,6 +14,12 @@ from src.domain.entities import (
     KnowledgeSource,
     LlmProfile,
 )
+from src.domain.local_runtime import (
+    HardwarePreset,
+    LocalRuntimeStatus,
+    ModelPullProgress,
+    PipelineRole,
+)
 from src.domain.value_objects import AlternativeMap, AssetReference
 
 
@@ -205,3 +211,34 @@ class IStructuredLlmPort(ABC):
         correct_option: str,
         profile: LlmProfile | None = None,
     ) -> BlindSolveAssessment: ...
+
+
+class IRoleRoutingRepository(ABC):
+    @abstractmethod
+    def get_role_bindings(self) -> dict[PipelineRole, str]: ...
+
+    @abstractmethod
+    def set_role_binding(self, role: PipelineRole, profile_id: str) -> None: ...
+
+
+class ILocalLlmRuntimePort(ABC):
+    @abstractmethod
+    def get_status(self) -> LocalRuntimeStatus: ...
+
+    @abstractmethod
+    def start_service(self, env_overrides: dict[str, str]) -> LocalRuntimeStatus: ...
+
+    @abstractmethod
+    def stop_service(self) -> LocalRuntimeStatus: ...
+
+    @abstractmethod
+    def pull_model(self, model_name: str) -> ModelPullProgress: ...
+
+    @abstractmethod
+    def get_pull_progress(self, model_name: str) -> ModelPullProgress: ...
+
+    @abstractmethod
+    def list_installed_models(self) -> list[str]: ...
+
+    @abstractmethod
+    def get_hardware_presets(self) -> list[HardwarePreset]: ...

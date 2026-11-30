@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.application.services.batch_job_manager import BatchJobManager
+from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
 from src.application.use_cases.clear_question_bank_use_case import ClearQuestionBankUseCase
 from src.application.use_cases.extraction_use_cases import (
@@ -22,12 +23,19 @@ from src.application.use_cases.generation_use_cases import (
     PromoteDraftToQuestionBankUseCase,
     RegenerateDistractorsUseCase,
 )
+from src.application.use_cases.local_runtime_use_cases import (
+    InspectLocalRuntimeUseCase,
+    ProvisionRecommendedModelUseCase,
+    StartLocalRuntimeUseCase,
+    StopLocalRuntimeUseCase,
+)
 from src.application.use_cases.rag_use_cases import (
     IndexQuestionsForRagUseCase,
     MapSyllabusToQuestionsUseCase,
     RecommendStudyPyramidUseCase,
 )
-from src.domain import IEmbeddingGatewayPort, LlmProfile
+from src.domain import IEmbeddingGatewayPort, ILocalLlmRuntimePort, LlmProfile
+from src.infrastructure.llm.ollama_runtime_adapter import OllamaRuntimeAdapter
 from src.infrastructure.llm.openai_structured_generator import OpenAiCompatibleStructuredGenerator
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleVisionEnricher
 from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
@@ -41,6 +49,7 @@ from src.infrastructure.persistence.sqlite_knowledge_repository import SqliteKno
 from src.infrastructure.persistence.sqlite_repositories import (
     SqliteProviderRepository,
     SqliteQuestionRepository,
+    SqliteRoleRoutingRepository,
 )
 from src.infrastructure.rag.lexical_search import Bm25LexicalSearchAdapter
 from src.infrastructure.rag.openai_embeddings import (
@@ -69,6 +78,11 @@ class ServiceContainer:
     clear_question_bank: ClearQuestionBankUseCase
     notices_repo: SqlitePublicNoticeRepository
     attempts_repo: SqliteExamAttemptRepository
+    inspect_local_llm: InspectLocalRuntimeUseCase
+    start_local_llm: StartLocalRuntimeUseCase
+    stop_local_llm: StopLocalRuntimeUseCase
+    provision_local_model: ProvisionRecommendedModelUseCase
+    role_router: RoleBasedLlmRouter
 
 
 def _resolve_embedder() -> IEmbeddingGatewayPort:
@@ -91,6 +105,7 @@ def build_container(
     db_path: Path | None = None,
     assets_dir: Path | None = None,
     chroma_dir: Path | None = None,
+    local_runtime: ILocalLlmRuntimePort | None = None,
 ) -> ServiceContainer:
     root = Path(__file__).resolve().parents[2]
     resolved_db = db_path or Path(os.getenv("EXAM_ENGINE_DB", root / "storage" / "exam_engine.db"))
@@ -105,10 +120,17 @@ def build_container(
 
     q_repo = SqliteQuestionRepository(resolved_db)
     p_repo = SqliteProviderRepository(resolved_db)
+    routing_repo = SqliteRoleRoutingRepository(resolved_db)
     k_repo = SqliteKnowledgeRepository(resolved_db)
     notices_repo = SqlitePublicNoticeRepository(resolved_db)
     attempts_repo = SqliteExamAttemptRepository(resolved_db)
     ak_parser = PdfAnswerKeyParser()
+    runtime_port: ILocalLlmRuntimePort = local_runtime or OllamaRuntimeAdapter()
+    role_router = RoleBasedLlmRouter(
+        profiles=p_repo,
+        routing=routing_repo,
+        runtime=runtime_port,
+    )
 
     embedder = _resolve_embedder()
     vector_store = ChromaVectorStoreAdapter(resolved_chroma, collection_name="exam_questions")
@@ -176,6 +198,11 @@ def build_container(
         ),
         notices_repo=notices_repo,
         attempts_repo=attempts_repo,
+        inspect_local_llm=InspectLocalRuntimeUseCase(runtime_port),
+        start_local_llm=StartLocalRuntimeUseCase(runtime_port),
+        stop_local_llm=StopLocalRuntimeUseCase(runtime_port),
+        provision_local_model=ProvisionRecommendedModelUseCase(runtime_port),
+        role_router=role_router,
     )
 
 

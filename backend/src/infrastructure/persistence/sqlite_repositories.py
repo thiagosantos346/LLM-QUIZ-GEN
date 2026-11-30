@@ -15,9 +15,11 @@ from src.domain import (
     ExtractedQuestion,
     ILlmProfileRepository,
     IQuestionRepository,
+    IRoleRoutingRepository,
     LatexText,
     LlmProfile,
     LlmRole,
+    PipelineRole,
     ProviderKind,
     QuestionStatus,
 )
@@ -293,3 +295,36 @@ class SqliteProviderRepository(ILlmProfileRepository):
             role=role,
             is_active=bool(row["is_active"]),
         )
+
+
+class SqliteRoleRoutingRepository(IRoleRoutingRepository):
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        init_sqlite_db(db_path)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def get_role_bindings(self) -> dict[PipelineRole, str]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT role, profile_id FROM llm_role_bindings").fetchall()
+        bindings: dict[PipelineRole, str] = {}
+        for r in rows:
+            try:
+                bindings[PipelineRole(str(r["role"]))] = str(r["profile_id"])
+            except ValueError:
+                continue
+        return bindings
+
+    def set_role_binding(self, role: PipelineRole, profile_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO llm_role_bindings (role, profile_id)
+                VALUES (?, ?)
+                ON CONFLICT(role) DO UPDATE SET profile_id = excluded.profile_id
+                """,
+                (role.value, profile_id),
+            )
