@@ -8,6 +8,7 @@ import {
   ApproveGeneratedQuestionUseCase,
   AuditQuestionQualityUseCase,
   BuildMockExamUseCase,
+  ClearQuestionBankUseCase,
   ExamBoardStyleRegistry,
   FilterQuestionsByPyramidUseCase,
   GenerateStyledQuestionsUseCase,
@@ -76,6 +77,7 @@ export interface AppServices {
     answer_key_text?: string;
   }) => Promise<ManualPairResponseDto>;
   readonly buildExam: BuildMockExamUseCase;
+  readonly clearBank: ClearQuestionBankUseCase;
   readonly exam: RunMockExamSessionUseCase;
   readonly extractor: SyllabusExtractorService;
   readonly notices: ListPublicNoticesUseCase;
@@ -208,6 +210,7 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
         ? batchHttp.pairManual(payload)
         : Promise.resolve({ exam_uid: payload.exam_uid, updated_count: 0 }),
     buildExam: new BuildMockExamUseCase(questions, syllabus),
+    clearBank: new ClearQuestionBankUseCase(questions),
     exam: new RunMockExamSessionUseCase(questions, gateway),
     extractor,
     notices: new ListPublicNoticesUseCase(noticesRepo),

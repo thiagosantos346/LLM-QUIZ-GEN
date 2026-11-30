@@ -15,6 +15,7 @@ export interface QuestionExplorerProps {
   readonly loading: boolean;
   readonly selectedForAudit: string | null;
   readonly onAudit: (id: string) => void;
+  readonly onRequestClearBank?: () => void;
 }
 
 const PAGE_SIZE = 20;
@@ -212,6 +213,16 @@ export function QuestionExplorer({ matches, loading, ...p }: QuestionExplorerPro
           <span className="text-xs text-slate-500" aria-live="polite">
             {filtered.length} questão(ões) encontrada(s)
           </span>
+          {p.onRequestClearBank && (
+            <button
+              type="button"
+              onClick={p.onRequestClearBank}
+              className="flex items-center gap-1 rounded-xl border border-red-200 px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+            >
+              <MaterialIcon name="delete_sweep" className="text-base" />
+              Limpar Banco de Questões
+            </button>
+          )}
         </div>
       </div>
 

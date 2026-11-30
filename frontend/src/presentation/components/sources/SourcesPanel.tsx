@@ -38,6 +38,8 @@ export interface SourcesPanelProps {
   ) => Promise<BatchIngestionReportDto>;
   readonly pendingPairCount?: number;
   readonly onOpenManualPairing?: () => void;
+  readonly totalQuestions?: number;
+  readonly onRequestClearBank?: () => void;
 }
 
 const STATUS_LABEL: Record<QuestionStatus, string> = {
@@ -259,6 +261,19 @@ export function SourcesPanel(p: SourcesPanelProps) {
         </div>
         <SyllabusTree nodes={p.tree} selected={p.selectedTopicIds} onChange={p.onTopicsChange} />
       </div>
+
+      {(p.totalQuestions ?? 0) > 0 && p.onRequestClearBank && (
+        <div className="border-t border-slate-100 pt-4">
+          <button
+            type="button"
+            onClick={p.onRequestClearBank}
+            className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+          >
+            <MaterialIcon name="delete_sweep" className="text-base" />
+            Limpar Banco de Questões
+          </button>
+        </div>
+      )}
     </div>
   );
 }

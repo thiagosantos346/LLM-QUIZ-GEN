@@ -13,6 +13,7 @@ import { OnboardingEmptyState } from "./onboarding/OnboardingEmptyState";
 import { QualityStudio } from "./quality/QualityStudio";
 import { ProviderSettingsModal } from "./settings/ProviderSettingsModal";
 import { PublicNoticeModal } from "./settings/PublicNoticeModal";
+import { ClearBankDialog } from "./sources/ClearBankDialog";
 import { ManualPairingDialog } from "./sources/ManualPairingDialog";
 import { SourcesPanel, type SourceFilters, type UploadedSource } from "./sources/SourcesPanel";
 import { AnalyticsTab } from "./workspace/AnalyticsTab";
@@ -35,6 +36,7 @@ function Notebook({ title }: { title: string }) {
     filter,
     providers,
     batchExtract,
+    clearBank,
     listOrphanKeys,
     pairManual,
     notices: noticeService,
@@ -49,6 +51,7 @@ function Notebook({ title }: { title: string }) {
   const [unmatchedExams, setUnmatchedExams] = useState<BatchIngestionReportDto["unmatched_exams"]>([]);
   const [orphanKeys, setOrphanKeys] = useState<readonly OrphanKeyDto[]>([]);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [clearOpen, setClearOpen] = useState(false);
   const [auditId, setAuditId] = useState<string | null>(null);
   const [sources, setSources] = useState<readonly UploadedSource[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -219,6 +222,8 @@ function Notebook({ title }: { title: string }) {
                 void listOrphanKeys().then(setOrphanKeys);
                 setPairingOpen(true);
               }}
+              totalQuestions={all.data?.length ?? 0}
+              onRequestClearBank={() => setClearOpen(true)}
             />
           </ResizablePanel>
         )}
@@ -273,6 +278,7 @@ function Notebook({ title }: { title: string }) {
                 loading={matches.loading}
                 selectedForAudit={auditId}
                 onAudit={setAuditId}
+                onRequestClearBank={() => setClearOpen(true)}
               />
             )}
             {tab === "generator" && (
@@ -330,6 +336,20 @@ function Notebook({ title }: { title: string }) {
             return res.updated_count;
           }}
           onClose={() => setPairingOpen(false)}
+        />
+      )}
+      {clearOpen && (
+        <ClearBankDialog
+          questionCount={all.data?.length ?? 0}
+          onConfirm={async () => {
+            await clearBank.execute();
+            setSources([]);
+            setUnmatchedExams([]);
+            setOrphanKeys([]);
+            setAuditId(null);
+            refreshBank();
+          }}
+          onClose={() => setClearOpen(false)}
         />
       )}
     </div>

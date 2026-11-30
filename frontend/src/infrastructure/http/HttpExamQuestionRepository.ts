@@ -142,6 +142,24 @@ export class HttpExamQuestionRepository implements IQuestionRepository {
     }
     return this.fallback.list(filter);
   }
+
+  async clearAll(): Promise<void> {
+    let resp: Response;
+    try {
+      resp = await this.fetchFn(`${this.baseUrl}/api/v1/questions?confirm=true`, {
+        method: "DELETE",
+      });
+      this.offline = false;
+    } catch {
+      this.offline = true;
+      await this.fallback.clearAll();
+      return;
+    }
+    if (!resp.ok) {
+      throw new Error(`Falha ao limpar banco de questões (HTTP ${resp.status}).`);
+    }
+    await this.fallback.clearAll();
+  }
 }
 
 export class HttpPdfExtractor implements IExamPdfExtractor {

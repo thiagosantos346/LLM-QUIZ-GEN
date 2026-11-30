@@ -44,6 +44,11 @@ export class InMemoryExamQuestionRepository implements IQuestionRepository {
         (!filter.topicIds?.length || q.topicIds.some((t) => filter.topicIds!.includes(t)))
     );
   }
+
+  async clearAll(): Promise<void> {
+    await delay(this.latency);
+    this.store.clear();
+  }
 }
 
 export class InMemorySyllabusRepository implements ISyllabusRepository {

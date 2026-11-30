@@ -3,6 +3,7 @@
 export * from "./services/SyllabusTextMatcherService";
 export * from "./services/SyllabusExtractorService";
 export * from "./use-cases/BuildMockExamUseCase";
+export * from "./use-cases/ClearQuestionBankUseCase";
 export * from "./use-cases/ApproveGeneratedQuestionUseCase";
 export * from "./use-cases/RegisterPublicNoticeUseCase";
 export * from "./use-cases/ListPublicNoticesUseCase";

@@ -19,6 +19,7 @@ export interface IQuestionRepository {
   save(question: ExamQuestion): Promise<void>;
   findById(id: string): Promise<ExamQuestion | null>;
   list(filter?: QuestionFilter): Promise<readonly ExamQuestion[]>;
+  clearAll(): Promise<void>;
 }
 
 export interface ISyllabusRepository {

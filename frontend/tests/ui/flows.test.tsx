@@ -22,7 +22,7 @@ describe("UI flow: pirâmide de conhecimento", () => {
     expect(screen.queryByRole("article", { name: "Questão fcc-2023-rl-1" })).not.toBeInTheDocument();
     expect(screen.getAllByText(/Aderência/).length).toBeGreaterThan(0);
 
-    await user.click(screen.getByRole("button", { name: /Limpar/ }));
+    await user.click(screen.getByRole("button", { name: /Limpar \(/ }));
     expect(await screen.findByRole("article", { name: "Questão fcc-2023-rl-1" })).toBeInTheDocument();
   });
 

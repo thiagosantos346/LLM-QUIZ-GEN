@@ -148,4 +148,30 @@ describe("HttpExamQuestionRepository & HttpPdfExtractor", () => {
     expect(seen).toEqual([50, 100]);
     expect(report.matched_pairs).toEqual([]);
   });
+
+  it("calls DELETE /api/v1/questions?confirm=true on clearAll()", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/questions?confirm=true") && init?.method === "DELETE") {
+        return new Response(
+          JSON.stringify({ deleted_questions: 5, cleared_assets: 2, rag_reset: true }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const fallback = new InMemoryExamQuestionRepository(seedQuestions(), { latencyMs: 0 });
+    const repo = new HttpExamQuestionRepository({
+      baseUrl: "http://localhost:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      fallback,
+    });
+    await repo.clearAll();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:8000/api/v1/questions?confirm=true",
+      expect.objectContaining({ method: "DELETE" })
+    );
+    expect(await fallback.list()).toHaveLength(0);
+  });
 });
