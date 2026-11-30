@@ -5,8 +5,14 @@
 .DESCRIPTION
   1. Configura variáveis de ambiente otimizadas para 4 GB de VRAM (sessão e usuário no Windows).
   2. Verifica se o daemon Ollama já responde em http://127.0.0.1:11434; inicia apenas se estiver parado.
-  3. Baixa/atualiza (ollama pull) os 4 modelos recomendados para o pipeline.
+  3. Baixa apenas modelos ausentes em paralelo (retomando blobs parciais sem perder progresso).
+     Use -ForceUpdate para atualizar modelos já instalados ou -Skip7B para pular o modelo 7B (4.7 GB).
 #>
+param(
+    [switch]$ForceUpdate,
+    [switch]$Skip7B,
+    [int]$MaxParallel = 2
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -21,7 +27,10 @@ $envVars = @{
 Write-Host "[1/3] Aplicando variáveis de ambiente otimizadas para GTX 1650 (4 GB VRAM)..." -ForegroundColor Cyan
 foreach ($entry in $envVars.GetEnumerator()) {
     [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, "Process")
-    [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, "User")
+    $currentUserVal = [Environment]::GetEnvironmentVariable($entry.Key, "User")
+    if ($currentUserVal -ne $entry.Value) {
+        [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, "User")
+    }
     Write-Host "  $($entry.Key)=$($entry.Value)"
 }
 
@@ -40,10 +49,12 @@ if (-not $ollamaCmd) {
 
 Write-Host "[2/3] Verificando daemon Ollama em http://127.0.0.1:11434..." -ForegroundColor Cyan
 $isRunning = $false
+$installedNames = @()
 try {
-    $resp = Invoke-WebRequest -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2 -UseBasicParsing
-    if ($resp.StatusCode -eq 200) {
-        $isRunning = $true
+    $resp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2
+    $isRunning = $true
+    if ($resp.models) {
+        $installedNames = @($resp.models | ForEach-Object { $_.name })
     }
 } catch {
     $isRunning = $false
@@ -55,11 +66,12 @@ if (-not $isRunning) {
     for ($i = 0; $i -lt 15; $i++) {
         Start-Sleep -Milliseconds 500
         try {
-            $probe = Invoke-WebRequest -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2 -UseBasicParsing
-            if ($probe.StatusCode -eq 200) {
-                $isRunning = $true
-                break
+            $probe = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2
+            $isRunning = $true
+            if ($probe.models) {
+                $installedNames = @($probe.models | ForEach-Object { $_.name })
             }
+            break
         } catch {
             # aguarda boot do daemon
         }
@@ -75,16 +87,64 @@ if (-not $isRunning) {
 $models = @(
     "nomic-embed-text",
     "qwen3:4b",
-    "qwen2.5vl:3b",
-    "qwen2.5:7b"
+    "qwen2.5vl:3b"
 )
+if (-not $Skip7B) {
+    $models += "qwen2.5:7b"
+}
 
-Write-Host "[3/3] Provisionando / atualizando modelos recomendados..." -ForegroundColor Cyan
+function Test-ModelInstalled([string]$name, [string[]]$existing) {
+    if ($existing -contains $name) { return $true }
+    if (-not $name.Contains(":") -and ($existing -contains "$name`:latest")) { return $true }
+    return $false
+}
+
+$pending = @()
 foreach ($model in $models) {
-    Write-Host "  -> ollama pull $model" -ForegroundColor White
-    & $ollamaBin pull $model
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Falha ao baixar $model (código $LASTEXITCODE)."
+    if (-not $ForceUpdate -and (Test-ModelInstalled $model $installedNames)) {
+        Write-Host "  [OK] $model já instalado (pulando)." -ForegroundColor Green
+    } else {
+        $pending += $model
+    }
+}
+
+Write-Host "[3/3] Provisionando modelos pendentes ($($pending.Count) de $($models.Count))..." -ForegroundColor Cyan
+if ($pending.Count -eq 0) {
+    Write-Host "  Todos os modelos recomendados já estão prontos na máquina!" -ForegroundColor Green
+} else {
+    # Ollama retoma automaticamente blobs parciais salvos em ~/.ollama/models/blobs
+    $concurrency = [Math]::Max(1, $MaxParallel)
+    for ($i = 0; $i -lt $pending.Count; $i += $concurrency) {
+        $batch = $pending[$i..([Math]::Min($i + $concurrency - 1, $pending.Count - 1))]
+        if ($batch.Count -eq 1) {
+            $m = $batch[0]
+            Write-Host "  -> Baixando/retomando $m..." -ForegroundColor White
+            & $ollamaBin pull $m
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Falha ao baixar $m (código $LASTEXITCODE)."
+            }
+        } else {
+            Write-Host "  -> Baixando/retomando em paralelo: $($batch -join ', ')..." -ForegroundColor White
+            $jobs = @()
+            foreach ($m in $batch) {
+                $jobs += Start-Job -ScriptBlock {
+                    param($bin, $modelName)
+                    & $bin pull $modelName 2>&1
+                    if ($LASTEXITCODE -ne 0) { throw "Exit code $LASTEXITCODE" }
+                } -ArgumentList $ollamaBin, $m
+            }
+            $jobs | Wait-Job | Out-Null
+            foreach ($j in $jobs) {
+                $out = Receive-Job -Job $j -ErrorAction SilentlyContinue
+                if ($j.State -eq "Failed") {
+                    Write-Warning "Falha em download paralelo: $($j.ChildJobs[0].JobStateInfo.Reason.Message)"
+                } elseif ($out) {
+                    $lastLine = ($out | Select-Object -Last 1)
+                    if ($lastLine) { Write-Host "     $lastLine" -ForegroundColor DarkGray }
+                }
+                Remove-Job -Job $j -Force
+            }
+        }
     }
 }
 
