@@ -275,19 +275,60 @@ export class HttpBatchExtractor {
   readonly baseUrl: string;
   private readonly fetchFn: typeof fetch;
   private readonly pollIntervalMs: number;
+  private readonly maxChunkBytes: number;
+  private readonly maxFilesPerChunk: number;
 
-  constructor(options: { baseUrl?: string; fetchImpl?: typeof fetch; pollIntervalMs?: number } = {}) {
+  constructor(
+    options: {
+      baseUrl?: string;
+      fetchImpl?: typeof fetch;
+      pollIntervalMs?: number;
+      maxChunkBytes?: number;
+      maxFilesPerChunk?: number;
+    } = {}
+  ) {
     this.baseUrl = resolveDefaultBaseUrl(options.baseUrl);
     this.fetchFn = resolveFetch(options.fetchImpl);
     this.pollIntervalMs = options.pollIntervalMs ?? 600;
+    this.maxChunkBytes = options.maxChunkBytes ?? 8 * 1024 * 1024;
+    this.maxFilesPerChunk = options.maxFilesPerChunk ?? 12;
   }
 
-  async extractBatch(
-    files: readonly File[],
+  private splitIntoChunks(files: readonly File[]): File[][] {
+    // Send exam booklets before answer keys so cross-chunk pairing matches pending SQLite exams
+    const ordered = [...files].sort((a, b) => {
+      const aKey = /gab(arito)?/i.test(a.name) ? 1 : 0;
+      const bKey = /gab(arito)?/i.test(b.name) ? 1 : 0;
+      return aKey - bKey;
+    });
+    const chunks: File[][] = [];
+    let current: File[] = [];
+    let currentBytes = 0;
+    for (const file of ordered) {
+      const size = file.size || 0;
+      if (
+        current.length > 0 &&
+        (currentBytes + size > this.maxChunkBytes || current.length >= this.maxFilesPerChunk)
+      ) {
+        chunks.push(current);
+        current = [];
+        currentBytes = 0;
+      }
+      current.push(file);
+      currentBytes += size;
+    }
+    if (current.length > 0) chunks.push(current);
+    return chunks;
+  }
+
+  private async runSingleChunk(
+    chunk: readonly File[],
+    totalFiles: number,
+    offsetFiles: number,
     onProgress?: (job: BatchJobStatusDto) => void
   ): Promise<BatchIngestionReportDto> {
     const form = new FormData();
-    for (const file of files) {
+    for (const file of chunk) {
       form.append("files", file);
     }
     const resp = await this.fetchFn(`${this.baseUrl}/api/v1/extractions/batch`, {
@@ -295,7 +336,10 @@ export class HttpBatchExtractor {
       body: form,
     });
     if (!resp.ok) {
-      throw new Error(`Falha ao enviar lote (HTTP ${resp.status}).`);
+      const detail = await readApiErrorDetail(resp);
+      throw new Error(
+        `Falha ao enviar lote (HTTP ${resp.status})${detail ? `: ${detail}` : ""}.`
+      );
     }
     const body = (await resp.json()) as BatchIngestionReportDto & { job_id?: string };
     if (!body.job_id) {
@@ -309,7 +353,15 @@ export class HttpBatchExtractor {
         throw new Error(`Falha ao consultar progresso do lote (HTTP ${jobResp.status}).`);
       }
       const job = (await jobResp.json()) as BatchJobStatusDto;
-      onProgress?.(job);
+      const globalProcessed = Math.min(totalFiles, offsetFiles + job.processed_files);
+      const globalPercent =
+        totalFiles > 0 ? Math.min(100, Math.round((globalProcessed / totalFiles) * 100)) : job.progress_percent;
+      onProgress?.({
+        ...job,
+        total_files: totalFiles,
+        processed_files: globalProcessed,
+        progress_percent: offsetFiles === 0 && chunk.length === totalFiles ? job.progress_percent : globalPercent,
+      });
       if (job.status === "completed" && job.report) {
         return job.report;
       }
@@ -318,6 +370,42 @@ export class HttpBatchExtractor {
       }
       await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
     }
+  }
+
+  async extractBatch(
+    files: readonly File[],
+    onProgress?: (job: BatchJobStatusDto) => void
+  ): Promise<BatchIngestionReportDto> {
+    const chunks = this.splitIntoChunks(files);
+    if (chunks.length <= 1) {
+      return this.runSingleChunk(chunks[0] ?? [], files.length, 0, onProgress);
+    }
+
+    const matchedPairs: Array<BatchIngestionReportDto["matched_pairs"][number]> = [];
+    const unmatchedExams: Array<BatchIngestionReportDto["unmatched_exams"][number]> = [];
+    const unmatchedKeys: Array<BatchIngestionReportDto["unmatched_answer_keys"][number]> = [];
+    const knowledgeMaterials: Array<BatchIngestionReportDto["knowledge_materials"][number]> = [];
+    const failedFiles: Array<NonNullable<BatchIngestionReportDto["failed_files"]>[number]> = [];
+
+    let offset = 0;
+    for (const chunk of chunks) {
+      const partial = await this.runSingleChunk(chunk, files.length, offset, onProgress);
+      matchedPairs.push(...partial.matched_pairs);
+      unmatchedExams.push(...partial.unmatched_exams);
+      unmatchedKeys.push(...partial.unmatched_answer_keys);
+      knowledgeMaterials.push(...partial.knowledge_materials);
+      if (partial.failed_files) failedFiles.push(...partial.failed_files);
+      offset += chunk.length;
+    }
+
+    const matchedExamUids = new Set(matchedPairs.map((p) => p.exam_uid));
+    return {
+      matched_pairs: matchedPairs,
+      unmatched_exams: unmatchedExams.filter((u) => !matchedExamUids.has(u.exam_uid)),
+      unmatched_answer_keys: unmatchedKeys,
+      knowledge_materials: knowledgeMaterials,
+      failed_files: failedFiles,
+    };
   }
 
   async listOrphanKeys(): Promise<OrphanKeyDto[]> {

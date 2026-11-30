@@ -135,6 +135,9 @@ class BatchExamIngestionUseCase:
                         materials.append(
                             BatchKnowledgeMaterial(filename=filename, source_id=src.id)
                         )
+                    processed += 1
+                    if on_progress:
+                        on_progress(processed, total, filename, "Material indexado")
             except Exception as exc:
                 failed_files.append(BatchFailedFile(filename=filename, reason=str(exc)))
                 processed += 1

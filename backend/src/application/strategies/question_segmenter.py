@@ -18,16 +18,28 @@ from src.domain import (
 )
 
 _ASSOC_HEADER_RE = re.compile(
-    r"(?:Aten[çc][ãa]o\s*:\s*As\s+quest[õo]es\s+de\s+n[úu]meros\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+)"
+    r"(?:(?:Aten[çc][ãa]o\s*:\s*)?As\s+quest[õo]es\s+de\s+n[úu]meros\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+)"
     r"|Texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+)"
     r"|Leia\s+o\s+texto(?:\s+abaixo)?\s+para\s+responder\s+(?:às|as)\s+quest[õo]es?\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+))",
     re.IGNORECASE,
 )
 
 _QUESTION_HEADER_RE = re.compile(
-    r"^\s*(?:(?:QUEST[ÃA]O|Quest[ãa]o)\s*(\d{1,3})\b\s*[:.\-–]?\s*(.*)"
-    r"|(\d{1,3})\.\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ“\"(\d])(.*))$",
+    r"^\s*(?:(?:QUEST[ÃA]O|Quest[ãa]o)\s*0*(\d{1,3})\b\s*[:.\-–]?\s*(.*)"
+    r"|0*(\d{1,3})\s*[\.\-–]\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ0-9“\"‘\(].*))$",
 )
+
+_QUESTION_ISOLATED_RE = re.compile(r"^\s*(?:Quest[ãa]o\s+)?0*(\d{1,3})\s*$", re.IGNORECASE)
+
+_CEBRASPE_ITEM_RE = re.compile(r"^\s*0*(\d{1,3})\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ\"“‘\(].*)$")
+
+_CEBRASPE_BLOCK_BREAK_RE = re.compile(
+    r"^(?:Com base n|Acerca d|Julgue os|A respeito d|"
+    r"Considerando |No que se refere|Quanto a|Tendo em vista)",
+    re.IGNORECASE,
+)
+
+_ALT_LINE_RE = re.compile(r"^\s*(?:\(([A-E])\)|([A-E])[\)\.])\s*")
 
 _PAREN_ALT_SPLIT_RE = re.compile(r"(?:^|\n|\s{2,})\(([A-E])\)\s+")
 _ALPHA_ALT_SPLIT_RE = re.compile(r"(?:^|\n)([A-E])[\)\.]\s+")
@@ -120,6 +132,30 @@ class GenericExamParserStrategy(IExamParserStrategy):
                 )
                 current_q = None
 
+        is_cebraspe_board = (
+            "cebraspe" in metadata.board.lower() or "cespe" in metadata.board.lower()
+        )
+
+        def current_alt_count() -> int:
+            if current_q is None:
+                return 0
+            found: set[str] = set()
+            for q_ln in current_q[1]:
+                m_a = _ALT_LINE_RE.match(q_ln)
+                if m_a:
+                    found.add((m_a.group(1) or m_a.group(2)).upper())
+            return len(found)
+
+        def should_start_question(qnum: int, strict_progression: bool) -> bool:
+            if not (1 <= qnum <= 150):
+                return False
+            if current_q is None:
+                return True
+            if not strict_progression:
+                return True
+            cur_num = current_q[0]
+            return current_alt_count() >= 4 or qnum == cur_num + 1
+
         for item in lines:
             assoc_match = _ASSOC_HEADER_RE.search(item.text)
             if assoc_match:
@@ -139,22 +175,70 @@ class GenericExamParserStrategy(IExamParserStrategy):
 
             q_match = _QUESTION_HEADER_RE.match(item.text)
             if q_match:
-                flush_assoc(item.y0)
-                flush_q()
                 num = int(q_match.group(1) or q_match.group(3))
-                tail = (q_match.group(2) if q_match.group(1) else q_match.group(4) or "").strip()
-                buf = [tail] if tail else []
-                legacy = set() if item.has_spatial else set(item.page_assets)
-                current_q = (
-                    num,
-                    buf,
-                    item.page_number,
-                    item.column,
-                    item.y0,
-                    item.has_spatial,
-                    legacy,
-                )
-                continue
+                is_explicit_word = q_match.group(1) is not None
+                if should_start_question(num, strict_progression=not is_explicit_word):
+                    flush_assoc(item.y0)
+                    flush_q()
+                    tail = (
+                        q_match.group(2) if q_match.group(1) else q_match.group(4) or ""
+                    ).strip()
+                    buf = [tail] if tail else []
+                    legacy = set() if item.has_spatial else set(item.page_assets)
+                    current_q = (
+                        num,
+                        buf,
+                        item.page_number,
+                        item.column,
+                        item.y0,
+                        item.has_spatial,
+                        legacy,
+                    )
+                    continue
+
+            iso_match = _QUESTION_ISOLATED_RE.match(item.text)
+            if iso_match:
+                num = int(iso_match.group(1))
+                if should_start_question(num, strict_progression=True):
+                    flush_assoc(item.y0)
+                    flush_q()
+                    legacy = set() if item.has_spatial else set(item.page_assets)
+                    current_q = (
+                        num,
+                        [],
+                        item.page_number,
+                        item.column,
+                        item.y0,
+                        item.has_spatial,
+                        legacy,
+                    )
+                    continue
+
+            if is_cebraspe_board:
+                ceb_match = _CEBRASPE_ITEM_RE.match(item.text)
+                if ceb_match:
+                    num = int(ceb_match.group(1))
+                    if 1 <= num <= 150:
+                        flush_assoc(item.y0)
+                        flush_q()
+                        legacy = set() if item.has_spatial else set(item.page_assets)
+                        current_q = (
+                            num,
+                            [ceb_match.group(2).strip()],
+                            item.page_number,
+                            item.column,
+                            item.y0,
+                            item.has_spatial,
+                            legacy,
+                        )
+                        continue
+                if (
+                    current_q is not None
+                    and _CEBRASPE_BLOCK_BREAK_RE.match(item.text.strip())
+                    and len(" ".join(current_q[1])) > 75
+                ):
+                    flush_q()
+                    continue
 
             if current_q is not None:
                 current_q[1].append(item.text)

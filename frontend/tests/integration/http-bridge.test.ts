@@ -334,4 +334,54 @@ describe("HttpExamQuestionRepository & HttpPdfExtractor", () => {
     expect(repo.isOffline).toBe(false);
     expect(repo.lastApiError).toContain("HTTP 422");
   });
+
+  it("splits large batch uploads into size-bounded chunks and merges reports", async () => {
+    let batchPosts = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/extractions/batch")) {
+        batchPosts += 1;
+        return new Response(
+          JSON.stringify({
+            matched_pairs:
+              batchPosts === 2
+                ? [
+                    {
+                      exam_filename: "[SQLite] exam-1",
+                      answer_key_filename: "gabarito.pdf",
+                      exam_uid: "exam-1",
+                      question_count: 10,
+                      annulled_count: 0,
+                      match_score: 9.0,
+                    },
+                  ]
+                : [],
+            unmatched_exams:
+              batchPosts === 1
+                ? [{ exam_filename: "prova.pdf", exam_uid: "exam-1", question_count: 10 }]
+                : [],
+            unmatched_answer_keys: [],
+            knowledge_materials: [],
+            failed_files: [],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const batch = new HttpBatchExtractor({
+      baseUrl: "http://127.0.0.1:8000",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      maxChunkBytes: 50,
+    });
+
+    const f1 = new File([new Uint8Array(40)], "gabarito.pdf", { type: "application/pdf" });
+    const f2 = new File([new Uint8Array(40)], "prova.pdf", { type: "application/pdf" });
+    const report = await batch.extractBatch([f1, f2]);
+
+    expect(batchPosts).toBe(2);
+    expect(report.matched_pairs).toHaveLength(1);
+    expect(report.unmatched_exams).toHaveLength(0);
+  });
 });

@@ -65,13 +65,22 @@ def test_answer_key_parser_handles_valid_annulled_and_altered() -> None:
     03: B (ALTERADA)
     04 C
     05 *
+    06 CERTO
+    07 ERRADO
+    Item 11 12 13
+    Gabarito D E C
     """
     parsed = PdfAnswerKeyParser().parse(raw)
     assert parsed[1] == AnswerKeyEntry(question_number=1, answer="A", status="valida")
     assert parsed[2] == AnswerKeyEntry(question_number=2, answer=None, status="anulada")
     assert parsed[3] == AnswerKeyEntry(question_number=3, answer="B", status="alterada")
-    assert parsed[4] == AnswerKeyEntry(question_number=4, answer="A", status="valida")
+    assert parsed[4] == AnswerKeyEntry(question_number=4, answer="C", status="valida")
     assert parsed[5] == AnswerKeyEntry(question_number=5, answer=None, status="anulada")
+    assert parsed[6] == AnswerKeyEntry(question_number=6, answer="A", status="valida")
+    assert parsed[7] == AnswerKeyEntry(question_number=7, answer="B", status="valida")
+    assert parsed[11] == AnswerKeyEntry(question_number=11, answer="D", status="valida")
+    assert parsed[12] == AnswerKeyEntry(question_number=12, answer="E", status="valida")
+    assert parsed[13] == AnswerKeyEntry(question_number=13, answer="C", status="valida")
 
 
 def test_segmenter_links_shared_associated_text_and_answer_key() -> None:

@@ -15,32 +15,65 @@ from src.domain import AssetReference, IDocumentParserPort, ParsedPage, ParsedTe
 _WATERMARK_LINE_RES = (
     re.compile(r"(?i)www\.pciconcursos\.com\.br"),
     re.compile(r"(?i)pcimarkpci\s+[A-Za-z0-9:+/=.-]+"),
-    re.compile(r"(?i)Caderno de Prova\s*['’\"]?[A-Z0-9]+['’\"]?,\s*Tipo\s*\d+"),
+    re.compile(r"(?i)Caderno de Prova\s*['’\"]?[A-Z0-9]+['’\"]?,?\s*(?:Tipo\s*\d+)?"),
+    re.compile(r"(?i)concursosfcc\.com"),
+    re.compile(r"(?i)fgv\s+conhecimento"),
+    re.compile(r"(?i)direitos\s+reservados"),
+    re.compile(r"(?i)^p[áa]gina\s+\d+(?:\s+de\s+\d+)?$"),
 )
-_ISOLATED_PAGE_NUM_RE = re.compile(r"^\s*\d{1,3}\s*$")
+_INLINE_ALT_SPLIT_RE = re.compile(r"\s+(?=\([A-E]\)\s)")
 _QUESTION_START_RE = re.compile(
     r"^\s*(?:(?:QUEST[ÃA]O|Quest[ãa]o)\s*\d{1,3}\b|\d{1,3}\.\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ“\"(\d]))"
 )
 _ASSOC_START_RE = re.compile(
-    r"(?:Aten[çc][ãa]o\s*:\s*As\s+quest[õo]es\s+de\s+n[úu]meros|Texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?|Leia\s+o\s+texto)",
+    r"(?:(?:Aten[çc][ãa]o\s*:\s*)?As\s+quest[õo]es\s+de\s+n[úu]meros|Texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?|Leia\s+o\s+texto)",
     re.IGNORECASE,
 )
 
 
-def _strip_watermarks(text: str, repeated_lines: set[str]) -> str:
-    kept: list[str] = []
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
+def _is_watermark_line(line: str, repeated_lines: set[str]) -> bool:
+    cleaned = line.strip()
+    if not cleaned:
+        return True
+    if cleaned.upper() == "RASCUNHO":
+        return True
+    if any(rx.search(cleaned) for rx in _WATERMARK_LINE_RES):
+        return True
+    return cleaned in repeated_lines
+
+
+def _group_words_into_lines(
+    words: list[tuple[float, float, float, float, str]],
+    column: int,
+    y_tol: float = 3.0,
+) -> list[ParsedTextBlock]:
+    """Groups word bounding boxes on the same horizontal baseline (ported from TCE-GO-2027)."""
+    if not words:
+        return []
+    sorted_w = sorted(words, key=lambda w: (round(w[1] / y_tol) * y_tol, w[0]))
+    grouped: list[list[tuple[float, float, float, float, str]]] = []
+    cur_line = [sorted_w[0]]
+    cur_top = sorted_w[0][1]
+    for w in sorted_w[1:]:
+        if abs(w[1] - cur_top) <= y_tol:
+            cur_line.append(w)
+        else:
+            grouped.append(cur_line)
+            cur_line = [w]
+            cur_top = w[1]
+    if cur_line:
+        grouped.append(cur_line)
+
+    blocks: list[ParsedTextBlock] = []
+    for grp in grouped:
+        grp.sort(key=lambda item: item[0])
+        text = " ".join(item[4] for item in grp).strip()
+        if not text:
             continue
-        if any(rx.search(line) for rx in _WATERMARK_LINE_RES):
-            continue
-        if _ISOLATED_PAGE_NUM_RE.match(line):
-            continue
-        if line in repeated_lines:
-            continue
-        kept.append(raw_line.rstrip())
-    return "\n".join(kept).strip()
+        y0 = min(item[1] for item in grp)
+        y1 = max(item[3] for item in grp)
+        blocks.append(ParsedTextBlock(text=text, column=column, y0=y0, y1=y1))
+    return blocks
 
 
 def _rects_near(a: Any, b: Any, margin: float = 16.0) -> bool:
@@ -236,33 +269,68 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
     ) -> list[ParsedTextBlock]:
         pw = float(page.rect.width)
         ph = float(page.rect.height)
-        top_cut = ph * 0.075
-        bot_cut = ph * 0.925
+        mid_x = pw / 2.0
+        top_cut = min(50.0, ph * 0.065)
+        bot_cut = max(ph - 50.0, ph * 0.935)
 
-        candidates: list[tuple[float, float, float, float, str]] = []
-        for b in page.get_text("blocks"):
-            x0, y0, x2, y1, content, _block_no, block_type = b
-            if block_type != 0:
+        raw_words = page.get_text("words") or []
+        clean_words: list[tuple[float, float, float, float, str]] = []
+        top_margin_words: list[tuple[float, float, float, float, str]] = []
+        for w in raw_words:
+            x0, y0, x1, y1, word = float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4])
+            low = word.lower()
+            if "pcimarkpci" in low or "www.pciconcursos" in low:
                 continue
-            raw_text = str(content).strip()
-            if not raw_text:
+            if y1 <= top_cut:
+                top_margin_words.append((x0, y0, x1, y1, word))
                 continue
-            cleaned = _strip_watermarks(raw_text, repeated_lines)
-            if not cleaned:
+            if y0 >= bot_cut:
                 continue
-            # Geometric header/footer clip unless block explicitly starts a question or shared text
-            if (
-                (float(y1) < top_cut or float(y0) > bot_cut)
-                and not _QUESTION_START_RE.match(cleaned)
-                and not _ASSOC_START_RE.search(cleaned)
-            ):
-                continue
-            # Ignore standalone RASCUNHO labels
-            if cleaned.strip().upper() == "RASCUNHO":
-                continue
-            candidates.append((float(x0), float(y0), float(x2), float(y1), cleaned))
+            clean_words.append((x0, y0, x1, y1, word))
 
-        return self._sorter.sort_blocks(candidates, pw)
+        # Keep top-margin lines only if they explicitly start a question or associated text
+        preserved_top: list[ParsedTextBlock] = []
+        for blk in _group_words_into_lines(top_margin_words, column=0):
+            if _QUESTION_START_RE.match(blk.text) or _ASSOC_START_RE.search(blk.text):
+                preserved_top.append(blk)
+
+        if not clean_words and not preserved_top:
+            return []
+
+        crossing = [w for w in clean_words if w[0] < (mid_x - 4.0) and w[2] > (mid_x + 4.0)]
+        left_w = [w for w in clean_words if w[0] < mid_x]
+        right_w = [w for w in clean_words if w[0] >= mid_x]
+
+        if len(crossing) <= 2 and left_w and right_w:
+            raw_lines = (
+                preserved_top
+                + _group_words_into_lines(left_w, column=1)
+                + _group_words_into_lines(right_w, column=2)
+            )
+        else:
+            raw_lines = preserved_top + _group_words_into_lines(clean_words, column=0)
+
+        filtered: list[ParsedTextBlock] = []
+        for blk in raw_lines:
+            if _is_watermark_line(blk.text, repeated_lines):
+                continue
+            # Split inline alternatives on the same line (e.g. "(A) 10 (B) 20")
+            parts = _INLINE_ALT_SPLIT_RE.split(blk.text)
+            for part in parts:
+                p_str = part.strip()
+                if not p_str:
+                    continue
+                if _is_watermark_line(p_str, repeated_lines):
+                    continue
+                filtered.append(
+                    ParsedTextBlock(
+                        text=p_str,
+                        column=blk.column,
+                        y0=blk.y0,
+                        y1=blk.y1,
+                    )
+                )
+        return filtered
 
     def _column_for_rect(self, rect: Any, page_width: float) -> int:
         w = float(rect.width)

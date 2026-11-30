@@ -83,3 +83,37 @@ def test_objective_question_with_missing_alternatives_never_fakes_certo_errado()
     assert len(questions) == 1
     assert questions[0].extraction_warning == "alternativas_incompletas"
     assert questions[0].alternatives.keys() == ()
+
+
+def test_segmenter_handles_isolated_fgv_fcc_numbers_and_associated_text_without_atencao() -> None:
+    md = "\n".join(
+        [
+            "As questões de números 1 a 2 referem-se ao texto abaixo.",
+            "Texto base sobre auditoria governamental e controle externo.",
+            "1",
+            "Segundo o texto, a auditoria operacional avalia:",
+            "(A) economicidade e eficiência",
+            "(B) apenas conformidade contábil",
+            "(C) atos privados sem recurso público",
+            "(D) somente folhas de pagamento",
+            "(E) contratos encerrados há dez anos",
+            "2",
+            "A fiscalização contábil inclui:",
+            "(A) legalidade",
+            "(B) legitimidade",
+            "(C) economicidade",
+            "(D) aplicação das subvenções",
+            "(E) todas as anteriores",
+        ]
+    )
+    qs = TwoColumnExamParserStrategy().segment(
+        pages=[ParsedPage(page_number=1, markdown_text=md)],
+        exam_uid="fgv-iso-test",
+        metadata=BoardMetadata(board="FGV", year=2024),
+    )
+    assert [q.original_number for q in qs] == [1, 2]
+    assert len(qs[0].alternatives.to_dict()) == 5
+    assert len(qs[1].alternatives.to_dict()) == 5
+    assert qs[0].associated_text is not None
+    assert "auditoria governamental" in qs[0].associated_text
+    assert qs[1].associated_text == qs[0].associated_text
