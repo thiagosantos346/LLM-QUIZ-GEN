@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from pathlib import Path
 
@@ -23,6 +24,8 @@ from src.domain import (
     ProviderKind,
     QuestionStatus,
 )
+
+logger = logging.getLogger(__name__)
 
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -121,14 +124,26 @@ class SqliteQuestionRepository(IQuestionRepository):
                 "ORDER BY created_at DESC, original_number ASC",
                 params,
             ).fetchall()
-        return [self._row_to_entity(r) for r in rows]
+        questions: list[ExtractedQuestion] = []
+        for r in rows:
+            try:
+                questions.append(self._row_to_entity(r))
+            except Exception as exc:
+                logger.warning("Skipping malformed question row %s: %s", r["uid"], exc)
+        return questions
 
     def find_by_uid(self, uid: str) -> ExtractedQuestion | None:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM extracted_questions WHERE uid = ?", (uid,)
             ).fetchone()
-        return self._row_to_entity(row) if row else None
+        if not row:
+            return None
+        try:
+            return self._row_to_entity(row)
+        except Exception as exc:
+            logger.warning("Skipping malformed question row %s: %s", uid, exc)
+            return None
 
     def update_answer_key(self, uid: str, entry: AnswerKeyEntry) -> ExtractedQuestion | None:
         existing = self.find_by_uid(uid)
@@ -150,6 +165,8 @@ class SqliteQuestionRepository(IQuestionRepository):
             for a in raw_assets
         )
         status_val: QuestionStatus = row["status"]
+        alts = AlternativeMap.from_mapping(raw_alts, allow_incomplete=True)
+        warning = "alternativas_incompletas" if len(alts.items) < 2 else None
         return ExtractedQuestion(
             uid=str(row["uid"]),
             exam_uid=str(row["exam_uid"]),
@@ -162,13 +179,14 @@ class SqliteQuestionRepository(IQuestionRepository):
             ),
             associated_text=str(row["associated_text"]) if row["associated_text"] else None,
             statement=LatexText(str(row["statement"])),
-            alternatives=AlternativeMap.from_mapping(raw_alts),
+            alternatives=alts,
             answer=str(row["answer"]) if row["answer"] is not None else None,
             status=status_val,
             assets=assets,
             visual_description=(
                 str(row["visual_description"]) if row["visual_description"] else None
             ),
+            extraction_warning=warning,
         )
 
     def clear_all(self) -> int:

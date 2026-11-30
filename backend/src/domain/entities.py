@@ -69,6 +69,10 @@ class ExtractedQuestion:
     def with_visual_description(self, description: str) -> ExtractedQuestion:
         return replace(self, visual_description=description.strip() or None)
 
+    @property
+    def is_incomplete(self) -> bool:
+        return len(self.alternatives.items) < 2 or self.extraction_warning is not None
+
 
 @dataclass(frozen=True)
 class ExtractionJob:

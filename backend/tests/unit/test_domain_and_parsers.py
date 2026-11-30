@@ -134,3 +134,66 @@ def test_sqlite_repositories_roundtrip(tmp_path: Path) -> None:
     p_repo = SqliteProviderRepository(db_path)
     assert len(p_repo.list_all()) == 3
     assert p_repo.get_active() is not None
+
+
+def test_sqlite_hydration_handles_incomplete_alternatives_and_malformed_rows(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    from src.presentation.dependencies import build_container
+    from src.presentation.main import create_app
+
+    db_path = tmp_path / "legacy.db"
+    q_repo = SqliteQuestionRepository(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO extracted_questions (
+              uid, exam_uid, original_number, board, statement, alternatives_json,
+              status, assets_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("leg-0", "leg", 1, "FCC", "Enunciado 0 alts", "{}", "pendente_gabarito", "[]"),
+        )
+        conn.execute(
+            """
+            INSERT INTO extracted_questions (
+              uid, exam_uid, original_number, board, statement, alternatives_json,
+              status, assets_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "leg-1",
+                "leg",
+                2,
+                "FCC",
+                "Enunciado 1 alt",
+                '{"A": "Unica"}',
+                "pendente_gabarito",
+                "[]",
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO extracted_questions (
+              uid, exam_uid, original_number, board, statement, alternatives_json,
+              status, assets_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            ("corrupt", "leg", 3, "FCC", "Corrompida", "not-json", "pendente_gabarito", "[]"),
+        )
+
+    items = q_repo.list_all()
+    assert len(items) == 2
+    assert all(item.is_incomplete for item in items)
+    assert all(item.extraction_warning == "alternativas_incompletas" for item in items)
+    assert q_repo.find_by_uid("corrupt") is None
+
+    container = build_container(
+        db_path=db_path,
+        assets_dir=tmp_path / "assets",
+        chroma_dir=tmp_path / "chroma",
+    )
+    app = create_app(container)
+    assert app is not None
