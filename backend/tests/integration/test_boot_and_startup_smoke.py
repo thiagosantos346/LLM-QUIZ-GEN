@@ -50,6 +50,8 @@ def _assert_all_startup_routes_200(client: TestClient) -> None:
 
     for path in (
         "/api/v1/questions",
+        "/api/v1/questions/pending-review",
+        "/api/v1/documents",
         "/api/v1/public-notices",
         "/api/v1/attempts",
         "/api/v1/providers",

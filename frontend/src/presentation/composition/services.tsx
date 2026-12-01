@@ -39,6 +39,7 @@ import {
   FakePdfExtractor,
   FakeQuestionGeneratorGateway,
   HttpBatchExtractor,
+  HttpDocumentVaultGateway,
   HttpExamAttemptRepository,
   HttpExamQuestionRepository,
   HttpLocalLlmGateway,
@@ -47,6 +48,7 @@ import {
   HttpPublicNoticeRepository,
   HttpQuestionGeneratorGateway,
   HttpRagCuratorGateway,
+  InMemoryDocumentVaultGateway,
   InMemoryExamAttemptRepository,
   InMemoryExamQuestionRepository,
   InMemoryLocalLlmGateway,
@@ -56,6 +58,7 @@ import {
   type BatchIngestionReportDto,
   type BatchJobStatusDto,
   type HealthProbeResult,
+  type IDocumentVaultGateway,
   type ILocalLlmGateway,
   type ManualPairResponseDto,
   type OrphanKeyDto,
@@ -91,6 +94,7 @@ export interface AppServices {
   readonly analytics: GetPerformanceAnalyticsUseCase;
   readonly ragCurator: HttpRagCuratorGateway;
   readonly localLlm: ILocalLlmGateway;
+  readonly vault: IDocumentVaultGateway;
   readonly isBackendOffline: () => boolean;
   readonly getBackendApiError?: () => string | null;
   readonly probeBackendHealth?: () => Promise<HealthProbeResult>;
@@ -227,6 +231,7 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
     analytics: new GetPerformanceAnalyticsUseCase(attemptsRepo),
     ragCurator: new HttpRagCuratorGateway(),
     localLlm: useHttp ? new HttpLocalLlmGateway() : new InMemoryLocalLlmGateway(),
+    vault: useHttp ? new HttpDocumentVaultGateway() : new InMemoryDocumentVaultGateway(),
     isBackendOffline: () => Boolean(httpQuestions?.isOffline || httpNotices?.isOffline),
     getBackendApiError: () => httpQuestions?.lastApiError ?? httpNotices?.lastApiError ?? null,
     probeBackendHealth: useHttp ? () => checkBackendHealthDetailed() : undefined,

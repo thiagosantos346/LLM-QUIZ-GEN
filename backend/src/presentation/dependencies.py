@@ -13,6 +13,20 @@ from src.application.services.batch_job_manager import BatchJobManager
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
 from src.application.use_cases.clear_question_bank_use_case import ClearQuestionBankUseCase
+from src.application.use_cases.document_vault_use_cases import (
+    AutoMatchDocumentsUseCase,
+    DeleteDocumentUseCase,
+    ExtractPairQuestionsUseCase,
+    InspectPairCategoriesUseCase,
+    ListDocumentsUseCase,
+    ManageDocumentPairsUseCase,
+    ReplaceDocumentUseCase,
+    UploadDocumentsUseCase,
+)
+from src.application.use_cases.dual_generation_use_case import (
+    DualModeGenerateQuestionsUseCase,
+    ReviewQuestionUseCase,
+)
 from src.application.use_cases.extraction_use_cases import (
     ExtractExamFromPdfUseCase,
     ExtractExamFromUrlUseCase,
@@ -31,7 +45,14 @@ from src.application.use_cases.rag_use_cases import (
     MapSyllabusToQuestionsUseCase,
     RecommendStudyPyramidUseCase,
 )
-from src.domain import IEmbeddingGatewayPort, ILocalLlmRuntimePort, LlmProfile
+from src.domain import (
+    IDocumentPairingLlmPort,
+    IEmbeddingGatewayPort,
+    ILocalLlmRuntimePort,
+    LlmProfile,
+    PipelineRole,
+)
+from src.infrastructure.llm.document_pairing_llm import OpenAiCompatibleDocumentPairingLlm
 from src.infrastructure.llm.ollama_runtime_adapter import OllamaRuntimeAdapter
 from src.infrastructure.llm.openai_structured_generator import OpenAiCompatibleStructuredGenerator
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleVisionEnricher
@@ -42,6 +63,7 @@ from src.infrastructure.persistence.sqlite_app_state_repository import (
     SqliteExamAttemptRepository,
     SqlitePublicNoticeRepository,
 )
+from src.infrastructure.persistence.sqlite_documents_repository import SqliteDocumentVaultRepository
 from src.infrastructure.persistence.sqlite_knowledge_repository import SqliteKnowledgeRepository
 from src.infrastructure.persistence.sqlite_repositories import (
     SqliteProviderRepository,
@@ -80,6 +102,17 @@ class ServiceContainer:
     attempts_repo: SqliteExamAttemptRepository
     inspect_local_llm: InspectLocalRuntimeUseCase
     role_router: RoleBasedLlmRouter
+    upload_documents: UploadDocumentsUseCase
+    list_documents: ListDocumentsUseCase
+    replace_document: ReplaceDocumentUseCase
+    delete_document: DeleteDocumentUseCase
+    auto_match_documents: AutoMatchDocumentsUseCase
+    manage_pairs: ManageDocumentPairsUseCase
+    inspect_pair_categories: InspectPairCategoriesUseCase
+    extract_pair_questions: ExtractPairQuestionsUseCase
+    dual_generate: DualModeGenerateQuestionsUseCase
+    review_question: ReviewQuestionUseCase
+    knowledge_repo: SqliteKnowledgeRepository
 
 
 def _resolve_embedder() -> IEmbeddingGatewayPort:
@@ -103,6 +136,8 @@ def build_container(
     assets_dir: Path | None = None,
     chroma_dir: Path | None = None,
     local_runtime: ILocalLlmRuntimePort | None = None,
+    documents_dir: Path | None = None,
+    pairing_llm: IDocumentPairingLlmPort | None = None,
 ) -> ServiceContainer:
     root = Path(__file__).resolve().parents[2]
     resolved_db = db_path or Path(os.getenv("EXAM_ENGINE_DB", root / "storage" / "exam_engine.db"))
@@ -112,8 +147,10 @@ def build_container(
     resolved_chroma = chroma_dir or Path(
         os.getenv("EXAM_ENGINE_CHROMA_DIR", root / "storage" / "chroma")
     )
+    resolved_documents = documents_dir or (resolved_db.parent / "documents")
     resolved_assets.mkdir(parents=True, exist_ok=True)
     resolved_chroma.mkdir(parents=True, exist_ok=True)
+    resolved_documents.mkdir(parents=True, exist_ok=True)
 
     q_repo = SqliteQuestionRepository(resolved_db)
     p_repo = SqliteProviderRepository(resolved_db)
@@ -121,7 +158,9 @@ def build_container(
     k_repo = SqliteKnowledgeRepository(resolved_db)
     notices_repo = SqlitePublicNoticeRepository(resolved_db)
     attempts_repo = SqliteExamAttemptRepository(resolved_db)
+    docs_repo = SqliteDocumentVaultRepository(resolved_db)
     ak_parser = PdfAnswerKeyParser()
+    pdf_parser = DoclingPdfParserAdapter()
     runtime_port: ILocalLlmRuntimePort = local_runtime or OllamaRuntimeAdapter()
     role_router = RoleBasedLlmRouter(
         profiles=p_repo,
@@ -157,6 +196,10 @@ def build_container(
     )
     ingest_knowledge_uc = IngestKnowledgeSourceUseCase(k_repo, embedder, knowledge_vectors)
     job_manager = BatchJobManager()
+
+    pairing_llm_port: IDocumentPairingLlmPort = pairing_llm or OpenAiCompatibleDocumentPairingLlm(
+        profile_resolver=lambda: role_router.resolve_profile(PipelineRole.GENERATION),
+    )
 
     return ServiceContainer(
         db_path=resolved_db,
@@ -201,6 +244,39 @@ def build_container(
         attempts_repo=attempts_repo,
         inspect_local_llm=InspectLocalRuntimeUseCase(runtime_port),
         role_router=role_router,
+        upload_documents=UploadDocumentsUseCase(docs_repo, resolved_documents),
+        list_documents=ListDocumentsUseCase(docs_repo),
+        replace_document=ReplaceDocumentUseCase(docs_repo, resolved_documents),
+        delete_document=DeleteDocumentUseCase(docs_repo),
+        auto_match_documents=AutoMatchDocumentsUseCase(docs_repo, llm_matcher=pairing_llm_port),
+        manage_pairs=ManageDocumentPairsUseCase(docs_repo),
+        inspect_pair_categories=InspectPairCategoriesUseCase(
+            docs_repo, pdf_parser, resolved_assets
+        ),
+        extract_pair_questions=ExtractPairQuestionsUseCase(
+            repo=docs_repo,
+            pdf_parser=pdf_parser,
+            answer_key_parser=ak_parser,
+            questions_repo=q_repo,
+            notices_repo=notices_repo,
+            rag_index=rag_index,
+            rag_match=rag_match,
+            assets_dir=resolved_assets,
+        ),
+        dual_generate=DualModeGenerateQuestionsUseCase(
+            knowledge_repo=k_repo,
+            questions_repo=q_repo,
+            providers_repo=p_repo,
+            notices_repo=notices_repo,
+            embeddings=embedder,
+            knowledge_vectors=knowledge_vectors,
+            llm=structured_llm,
+        ),
+        review_question=ReviewQuestionUseCase(
+            questions_repo=q_repo,
+            on_approved=rag_index.execute,
+        ),
+        knowledge_repo=k_repo,
     )
 
 

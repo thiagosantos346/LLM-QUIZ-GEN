@@ -1,6 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Domain layer exports."""
 
+from src.domain.documents import (
+    DocumentKind,
+    DocumentStatus,
+    ExamAnswerPair,
+    ExamCategorySection,
+    IDocumentPairingLlmPort,
+    IDocumentVaultRepository,
+    LlmPairSuggestion,
+    StoredPdfDocument,
+)
 from src.domain.entities import (
     AnswerKeyEntry,
     AnswerKeyStatus,
@@ -17,6 +27,7 @@ from src.domain.entities import (
     ProviderKind,
     PyramidMatchResult,
     QuestionStatus,
+    ReviewStatus,
 )
 from src.domain.local_runtime import (
     HardwarePreset,
@@ -63,6 +74,15 @@ __all__ = [
     "AuditFinding",
     "AuditReport",
     "BlindSolveAssessment",
+    "DocumentKind",
+    "DocumentStatus",
+    "ExamAnswerPair",
+    "ExamCategorySection",
+    "IDocumentPairingLlmPort",
+    "IDocumentVaultRepository",
+    "LlmPairSuggestion",
+    "ReviewStatus",
+    "StoredPdfDocument",
     "BoardMetadata",
     "DistractorDiagnostic",
     "ExtractedQuestion",

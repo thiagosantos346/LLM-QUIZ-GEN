@@ -36,6 +36,22 @@ def init_sqlite_db(db_path: Path) -> None:
     sql = _SCHEMA_PATH.read_text(encoding="utf-8")
     with sqlite3.connect(db_path) as conn:
         conn.executescript(sql)
+        cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(extracted_questions)").fetchall()
+        }
+        migrations = (
+            ("edital_topic_id", "ALTER TABLE extracted_questions ADD COLUMN edital_topic_id TEXT"),
+            ("discipline", "ALTER TABLE extracted_questions ADD COLUMN discipline TEXT"),
+            ("adherence_score", "ALTER TABLE extracted_questions ADD COLUMN adherence_score REAL"),
+            (
+                "review_status",
+                "ALTER TABLE extracted_questions ADD COLUMN review_status TEXT DEFAULT 'APPROVED'",
+            ),
+        )
+        for col_name, ddl in migrations:
+            if col_name not in cols:
+                conn.execute(ddl)
 
 
 class SqliteQuestionRepository(IQuestionRepository):
@@ -57,8 +73,9 @@ class SqliteQuestionRepository(IQuestionRepository):
                 INSERT INTO extracted_questions (
                   uid, exam_uid, original_number, board, year, organ, role,
                   associated_text, statement, alternatives_json, answer, status,
-                  assets_json, visual_description
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  assets_json, visual_description,
+                  edital_topic_id, discipline, adherence_score, review_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(uid) DO UPDATE SET
                   board = excluded.board,
                   year = excluded.year,
@@ -70,7 +87,11 @@ class SqliteQuestionRepository(IQuestionRepository):
                   answer = excluded.answer,
                   status = excluded.status,
                   assets_json = excluded.assets_json,
-                  visual_description = excluded.visual_description
+                  visual_description = excluded.visual_description,
+                  edital_topic_id = excluded.edital_topic_id,
+                  discipline = excluded.discipline,
+                  adherence_score = excluded.adherence_score,
+                  review_status = excluded.review_status
                 """,
                 [
                     (
@@ -94,6 +115,10 @@ class SqliteQuestionRepository(IQuestionRepository):
                             ensure_ascii=False,
                         ),
                         q.visual_description,
+                        q.edital_topic_id,
+                        q.discipline,
+                        q.adherence_score,
+                        q.review_status,
                     )
                     for q in questions
                 ],
@@ -167,6 +192,17 @@ class SqliteQuestionRepository(IQuestionRepository):
         status_val: QuestionStatus = row["status"]
         alts = AlternativeMap.from_mapping(raw_alts, allow_incomplete=True)
         warning = "alternativas_incompletas" if len(alts.items) < 2 else None
+        row_keys = set(row.keys())
+        review_raw = (
+            str(row["review_status"])
+            if "review_status" in row_keys and row["review_status"]
+            else "APPROVED"
+        )
+        review_status = (
+            review_raw
+            if review_raw in ("PENDING_REVIEW", "APPROVED", "DISCARDED")
+            else "APPROVED"
+        )
         return ExtractedQuestion(
             uid=str(row["uid"]),
             exam_uid=str(row["exam_uid"]),
@@ -187,6 +223,22 @@ class SqliteQuestionRepository(IQuestionRepository):
                 str(row["visual_description"]) if row["visual_description"] else None
             ),
             extraction_warning=warning,
+            edital_topic_id=(
+                str(row["edital_topic_id"])
+                if "edital_topic_id" in row_keys and row["edital_topic_id"]
+                else None
+            ),
+            discipline=(
+                str(row["discipline"])
+                if "discipline" in row_keys and row["discipline"]
+                else None
+            ),
+            adherence_score=(
+                float(row["adherence_score"])
+                if "adherence_score" in row_keys and row["adherence_score"] is not None
+                else None
+            ),
+            review_status=review_status,  # type: ignore[arg-type]
         )
 
     def clear_all(self) -> int:

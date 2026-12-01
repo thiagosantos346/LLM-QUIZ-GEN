@@ -22,13 +22,15 @@ import { ClearBankDialog } from "./sources/ClearBankDialog";
 import { ManualPairingDialog } from "./sources/ManualPairingDialog";
 import { SourcesPanel, type SourceFilters, type UploadedSource } from "./sources/SourcesPanel";
 import { AnalyticsTab } from "./workspace/AnalyticsTab";
+import { DocumentVaultTab } from "./workspace/DocumentVaultTab";
 import { ExamTab } from "./workspace/ExamTab";
 import { GeneratorTab } from "./workspace/GeneratorTab";
 import { QuestionExplorer } from "./workspace/QuestionExplorer";
 
-type TabId = "exam" | "explorer" | "generator" | "analytics";
+type TabId = "exam" | "vault" | "explorer" | "generator" | "analytics";
 const TABS: ReadonlyArray<{ id: TabId; label: string; icon: string }> = [
   { id: "exam", label: "Simulado", icon: "quiz" },
+  { id: "vault", label: "Cofre de PDFs", icon: "folder_managed" },
   { id: "explorer", label: "Explorador de Banco", icon: "travel_explore" },
   { id: "generator", label: "Gerador & Emulador de Banca", icon: "auto_awesome" },
   { id: "analytics", label: "Estatísticas", icon: "analytics" },
@@ -392,6 +394,13 @@ function Notebook({ title }: { title: string }) {
                   onAttemptRecorded={() => setAnalyticsRevision((r) => r + 1)}
                 />
               ))}
+            {tab === "vault" && (
+              <DocumentVaultTab
+                notices={notices.data ?? []}
+                onExtracted={() => refreshBank()}
+                onNotify={showToast}
+              />
+            )}
             {tab === "explorer" && (
               <QuestionExplorer
                 matches={matches.data ?? []}
@@ -405,8 +414,10 @@ function Notebook({ title }: { title: string }) {
               <GeneratorTab
                 selectedTopicIds={topics}
                 topicTitles={topicTitles}
+                notices={notices.data ?? []}
                 onGenerated={onGenerated}
                 onAudit={setAuditId}
+                onBankChanged={refreshBank}
               />
             )}
             {tab === "analytics" && (

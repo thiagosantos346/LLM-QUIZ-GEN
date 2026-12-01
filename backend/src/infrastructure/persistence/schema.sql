@@ -91,3 +91,29 @@ CREATE TABLE IF NOT EXISTS llm_role_bindings (
   role TEXT PRIMARY KEY,
   profile_id TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS stored_pdf_documents (
+  id TEXT PRIMARY KEY,
+  filename TEXT NOT NULL,
+  storage_path TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  page_count INTEGER NOT NULL,
+  detected_kind TEXT NOT NULL,
+  extracted_header_summary TEXT NOT NULL,
+  pair_id TEXT,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stored_docs_kind ON stored_pdf_documents (detected_kind);
+CREATE INDEX IF NOT EXISTS idx_stored_docs_pair ON stored_pdf_documents (pair_id);
+
+CREATE TABLE IF NOT EXISTS exam_answer_pairs (
+  id TEXT PRIMARY KEY,
+  exam_doc_id TEXT NOT NULL,
+  answer_key_doc_id TEXT,
+  confidence_score REAL NOT NULL,
+  match_reason TEXT NOT NULL,
+  is_confirmed INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);

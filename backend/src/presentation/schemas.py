@@ -40,6 +40,10 @@ class ExtractedQuestionOut(BaseModel):
     status: str
     assets: list[AssetOut]
     visual_description: str | None = None
+    edital_topic_id: str | None = None
+    discipline: str | None = None
+    adherence_score: float | None = None
+    review_status: str = "APPROVED"
 
     @classmethod
     def from_domain(cls, q: ExtractedQuestion) -> ExtractedQuestionOut:
@@ -61,6 +65,10 @@ class ExtractedQuestionOut(BaseModel):
                 for a in q.assets
             ],
             visual_description=q.visual_description,
+            edital_topic_id=q.edital_topic_id,
+            discipline=q.discipline,
+            adherence_score=q.adherence_score,
+            review_status=q.review_status,
         )
 
 

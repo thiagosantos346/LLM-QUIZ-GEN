@@ -54,7 +54,7 @@ describe("NotebookApp layout", () => {
     expect(screen.getByRole("region", { name: "Quality Studio" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: /Simulado/ })).toHaveAttribute("aria-selected", "true");
     expect(await screen.findByRole("region", { name: "Configurador de Simulado" })).toBeInTheDocument();
-    expect(screen.getAllByRole("tab")).toHaveLength(4);
+    expect(screen.getAllByRole("tab")).toHaveLength(5);
   });
 
   it("collapses and expands side panels", async () => {

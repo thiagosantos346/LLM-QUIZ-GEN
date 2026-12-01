@@ -17,6 +17,7 @@ from src.domain.value_objects import (
 
 QuestionStatus = Literal["valida", "anulada", "alterada", "pendente_gabarito"]
 AnswerKeyStatus = Literal["valida", "anulada", "alterada"]
+ReviewStatus = Literal["PENDING_REVIEW", "APPROVED", "DISCARDED"]
 ProviderKind = Literal["openrouter", "groq", "ollama", "cliproxyapi", "custom"]
 LlmRole = Literal["vision_enricher", "parser_helper"]
 
@@ -52,6 +53,10 @@ class ExtractedQuestion:
     assets: tuple[AssetReference, ...] = ()
     visual_description: str | None = None
     extraction_warning: str | None = None
+    edital_topic_id: str | None = None
+    discipline: str | None = None
+    adherence_score: float | None = None
+    review_status: ReviewStatus = "APPROVED"
 
     def __post_init__(self) -> None:
         if not self.uid.strip():
