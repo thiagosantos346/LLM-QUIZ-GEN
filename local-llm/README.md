@@ -1,27 +1,26 @@
-# Runtime Local de LLMs (`local-llm/`)
+# Local LLM Runtime (`local-llm/`)
 
-Módulo 100% independente do `backend/` e do `frontend/`, otimizado para:
-- **GPU:** NVIDIA GeForce GTX 1650 (4 GB VRAM)
-- **CPU:** Intel Core i5-11300H (4 núcleos físicos, AVX2)
-- **RAM:** 16 GB DDR4
+Camada autônoma de provisionamento do runtime **Ollama** na porta `11434` (`http://127.0.0.1:11434`), otimizada para **NVIDIA GTX 1650 (4 GB VRAM)** + **Core i5-11300H**.
 
-## Opção 1 — Windows Nativo (Recomendado)
+O backend (`8000`) e o frontend (`3000`) atuam exclusivamente como **clientes HTTP passivos** — nunca disparam `ollama pull` nem gerenciam processos locais.
 
-Na raiz do repositório, execute uma única vez:
+## Modelos Oficiais (100% Residentes em 4 GB VRAM)
+
+| Modelo | Tamanho | VRAM Estimada | Papel Padrão |
+| :--- | :---: | :---: | :--- |
+| `deepseek-r1:1.5b` (`Q4_K_M`) | ~1,1 GB | ~1,1 GB | Raciocínio / *Blind Solver* / Geração Local Rápida |
+| `nomic-embed-text` | ~274 MB | ~275 MB | Embeddings RAG Local |
+
+## Como Provisionar (Windows PowerShell)
 
 ```powershell
-.\local-llm\provision.ps1
+powershell -ExecutionPolicy Bypass -File .\local-llm\provision.ps1
 ```
 
-O script é idempotente:
-1. Configura `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1` e `OLLAMA_HOST=127.0.0.1:11434`.
-2. Inicia `ollama serve` caso ainda não esteja respondendo na porta `11434`.
-3. Faz `ollama pull` dos 4 modelos recomendados (`nomic-embed-text`, `qwen3:4b`, `qwen2.5vl:3b`, `qwen2.5:7b`).
+O script:
+1. Aplica `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1` e `OLLAMA_HOST=127.0.0.1:11434`.
+2. Verifica `http://127.0.0.1:11434/api/tags` e sobe `ollama serve` apenas se estiver parado.
+3. Baixa `DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf` direto da CDN do Hugging Face (`curl.exe -L -C -` com retomada automática) para `local-llm/models/`, cria o `Modelfile` (`num_ctx 4096`, `num_thread 4`, `num_gpu -1`) e registra `deepseek-r1:1.5b` via `ollama create`.
+4. Garante `nomic-embed-text` para o RAG local.
 
-## Opção 2 — Docker com GPU NVIDIA
-
-```bash
-docker compose -f local-llm/docker-compose.yml up -d
-```
-
-Após subir o servidor local, o backend consome `http://127.0.0.1:11434` exclusivamente via HTTP (ou via variável `OLLAMA_BASE_URL`).
+Use `-ForceRecreate` para recriar `deepseek-r1:1.5b` a partir do GGUF local.

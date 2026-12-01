@@ -17,7 +17,6 @@ from src.domain.entities import (
 from src.domain.local_runtime import (
     HardwarePreset,
     LocalRuntimeStatus,
-    ModelPullProgress,
     PipelineRole,
 )
 from src.domain.value_objects import AlternativeMap, AssetReference
@@ -235,12 +234,6 @@ class IRoleRoutingRepository(ABC):
 class ILocalLlmRuntimePort(ABC):
     @abstractmethod
     def get_status(self) -> LocalRuntimeStatus: ...
-
-    @abstractmethod
-    def update_model(self, model_name: str) -> ModelPullProgress: ...
-
-    @abstractmethod
-    def get_update_progress(self, model_name: str) -> ModelPullProgress: ...
 
     @abstractmethod
     def get_hardware_presets(self) -> list[HardwarePreset]: ...

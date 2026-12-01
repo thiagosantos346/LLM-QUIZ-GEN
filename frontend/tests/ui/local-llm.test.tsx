@@ -7,7 +7,7 @@ import { createServices, NotebookApp } from "@/presentation";
 import { seedProviderProfiles, seedQuestions } from "../fixtures/seed";
 
 describe("UI flow: Motor Local Desacoplado (GTX 1650) & Roteamento por Papel", () => {
-  it("shows HTTP connection status, Pronto na Máquina + Atualizar Modelo, extra models, and routes roles", async () => {
+  it("shows HTTP connection status, 2 lightweight presets without remote pull buttons, extra models, and routes roles", async () => {
     const user = userEvent.setup();
     const services = createServices({
       latencyMs: 0,
@@ -33,21 +33,29 @@ describe("UI flow: Motor Local Desacoplado (GTX 1650) & Roteamento por Papel", (
       "4096"
     );
 
-    // No process start/stop buttons exist in decoupled architecture
+    // No process start/stop or remote pull/update buttons exist
     expect(
       within(dialog).queryByRole("button", { name: /Iniciar Motor Local/ })
     ).not.toBeInTheDocument();
     expect(
       within(dialog).queryByRole("button", { name: /Parar Motor/ })
     ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: /Baixar \/ Provisionar/ })
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: /Atualizar Modelo/ })
+    ).not.toBeInTheDocument();
 
-    // Installed presets show Pronto na Máquina + Ativar no Papel + Atualizar Modelo
+    // Only the 2 official lightweight presets are shown (deepseek-r1:1.5b & nomic-embed-text)
+    expect(within(dialog).getByText("DeepSeek R1 Distill 1.5B • Q4_K_M")).toBeInTheDocument();
+    expect(within(dialog).getByText("Nomic Embed Text • RAG Local")).toBeInTheDocument();
     expect(within(dialog).getAllByText("Pronto na Máquina")).toHaveLength(2);
-    expect(within(dialog).getAllByText("Não Provisionado")).toHaveLength(2);
 
-    // Update an installed model
-    await user.click(within(dialog).getByRole("button", { name: "Atualizar Modelo (qwen3:4b)" }));
-    expect(await within(dialog).findByText("100%")).toBeInTheDocument();
+    // Activate deepseek-r1:1.5b in its role
+    await user.click(
+      within(dialog).getByRole("button", { name: "Ativar no Papel (deepseek-r1:1.5b)" })
+    );
 
     // Extra detected model can be activated
     expect(within(dialog).getByText("llama3.2:3b")).toBeInTheDocument();

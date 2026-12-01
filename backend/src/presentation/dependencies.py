@@ -25,10 +25,7 @@ from src.application.use_cases.generation_use_cases import (
     PromoteDraftToQuestionBankUseCase,
     RegenerateDistractorsUseCase,
 )
-from src.application.use_cases.local_runtime_use_cases import (
-    InspectLocalRuntimeUseCase,
-    UpdateLocalModelUseCase,
-)
+from src.application.use_cases.local_runtime_use_cases import InspectLocalRuntimeUseCase
 from src.application.use_cases.rag_use_cases import (
     IndexQuestionsForRagUseCase,
     MapSyllabusToQuestionsUseCase,
@@ -82,7 +79,6 @@ class ServiceContainer:
     notices_repo: SqlitePublicNoticeRepository
     attempts_repo: SqliteExamAttemptRepository
     inspect_local_llm: InspectLocalRuntimeUseCase
-    update_local_model: UpdateLocalModelUseCase
     role_router: RoleBasedLlmRouter
 
 
@@ -204,7 +200,6 @@ def build_container(
         notices_repo=notices_repo,
         attempts_repo=attempts_repo,
         inspect_local_llm=InspectLocalRuntimeUseCase(runtime_port),
-        update_local_model=UpdateLocalModelUseCase(runtime_port),
         role_router=role_router,
     )
 

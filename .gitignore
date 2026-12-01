@@ -76,3 +76,4 @@ __pycache__/
 backend/storage/*.db
 backend/storage/assets/*.png
 backend/storage/chroma/
+local-llm/models/*.gguf

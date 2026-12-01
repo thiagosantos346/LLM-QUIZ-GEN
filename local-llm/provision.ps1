@@ -1,16 +1,16 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
-  Provisionamento autônomo do runtime Ollama para NVIDIA GTX 1650 (4 GB VRAM) + Core i5-11300H (16 GB RAM).
+  Provisionamento rápido e determinístico do runtime Ollama para GTX 1650 (4 GB VRAM).
 .DESCRIPTION
-  1. Configura variáveis de ambiente otimizadas para 4 GB de VRAM (sessão e usuário no Windows).
-  2. Verifica se o daemon Ollama já responde em http://127.0.0.1:11434; inicia apenas se estiver parado.
-  3. Baixa apenas modelos ausentes em primeiro plano via 'ollama pull' (retomando blobs parciais sem perder progresso).
-     Use -ForceUpdate para atualizar modelos já instalados ou -Skip7B para pular o modelo 7B (4.7 GB).
+  1. Configura variáveis de ambiente otimizadas para NVIDIA GTX 1650 (4 GB VRAM) + i5-11300H.
+  2. Verifica se o daemon Ollama responde em http://127.0.0.1:11434/api/tags (inicia apenas se parado).
+  3. Garante `deepseek-r1:1.5b` (Q4_K_M, ~1.1 GB) baixado via CDN Hugging Face (curl.exe -L -C -)
+     e registrado localmente via `ollama create deepseek-r1:1.5b -f ./Modelfile`.
+  4. Garante `nomic-embed-text` (~274 MB) para embeddings RAG locais.
 #>
 param(
-    [switch]$ForceUpdate,
-    [switch]$Skip7B
+    [switch]$ForceRecreate
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,7 +23,7 @@ $envVars = @{
     "OLLAMA_HOST"              = "127.0.0.1:11434"
 }
 
-Write-Host "[1/3] Aplicando variáveis de ambiente otimizadas para GTX 1650 (4 GB VRAM)..." -ForegroundColor Cyan
+Write-Host "[1/4] Aplicando variáveis de ambiente otimizadas para GTX 1650 (4 GB VRAM)..." -ForegroundColor Cyan
 foreach ($entry in $envVars.GetEnumerator()) {
     [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, "Process")
     $currentUserVal = [Environment]::GetEnvironmentVariable($entry.Key, "User")
@@ -46,79 +46,92 @@ if (-not $ollamaCmd) {
     $ollamaBin = $ollamaCmd.Source
 }
 
-Write-Host "[2/3] Verificando daemon Ollama em http://127.0.0.1:11434..." -ForegroundColor Cyan
-$isRunning = $false
-$installedNames = @()
-try {
-    $resp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2
-    $isRunning = $true
-    if ($resp.models) {
-        $installedNames = @($resp.models | ForEach-Object { $_.name })
+function Test-OllamaApi {
+    try {
+        $resp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2
+        return ($null -ne $resp)
+    } catch {
+        return $false
     }
-} catch {
-    $isRunning = $false
 }
 
-if (-not $isRunning) {
-    Write-Host "  Ollama parado. Iniciando 'ollama serve' em segundo plano..." -ForegroundColor Yellow
+Write-Host "[2/4] Verificando daemon Ollama em http://127.0.0.1:11434/api/tags..." -ForegroundColor Cyan
+if (Test-OllamaApi) {
+    Write-Host "  Ollama já está ativo em http://127.0.0.1:11434." -ForegroundColor Green
+} else {
+    Write-Host "  Iniciando 'ollama serve' em segundo plano..." -ForegroundColor Yellow
     Start-Process -FilePath $ollamaBin -ArgumentList "serve" -WindowStyle Hidden
-    for ($i = 0; $i -lt 15; $i++) {
+    $ready = $false
+    for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 500
-        try {
-            $probe = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2
-            $isRunning = $true
-            if ($probe.models) {
-                $installedNames = @($probe.models | ForEach-Object { $_.name })
-            }
+        if (Test-OllamaApi) {
+            $ready = $true
             break
-        } catch {
-            # aguarda boot do daemon
         }
     }
-    if (-not $isRunning) {
-        Write-Error "Ollama não respondeu em http://127.0.0.1:11434 após inicialização."
+    if (-not $ready) {
+        Write-Error "Daemon Ollama não respondeu em http://127.0.0.1:11434 após 15s."
         exit 1
     }
+    Write-Host "  Daemon Ollama pronto em http://127.0.0.1:11434." -ForegroundColor Green
+}
+
+function Test-ModelInstalled([string]$modelName) {
+    $listOutput = (& $ollamaBin list 2>$null | Out-String)
+    $escaped = [regex]::Escape($modelName)
+    return ($listOutput -match "(?m)^$escaped(?:\s|:latest\s)")
+}
+
+$modelsDir = Join-Path $PSScriptRoot "models"
+$ggufFile = "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"
+$ggufPath = Join-Path $modelsDir $ggufFile
+$modelfilePath = Join-Path $modelsDir "Modelfile"
+$hfUrl = "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"
+
+Write-Host "[3/4] Verificando modelo principal deepseek-r1:1.5b (Q4_K_M, ~1.1 GB)..." -ForegroundColor Cyan
+if (-not $ForceRecreate -and (Test-ModelInstalled "deepseek-r1:1.5b")) {
+    Write-Host "  [OK] deepseek-r1:1.5b já registrado no Ollama." -ForegroundColor Green
 } else {
-    Write-Host "  Ollama já está ativo em http://127.0.0.1:11434." -ForegroundColor Green
-}
-
-# Ordenado do menor para o maior; o Ollama retoma automaticamente blobs parciais em ~/.ollama/models/blobs
-$models = @(
-    "nomic-embed-text",
-    "qwen2.5vl:3b",
-    "qwen3:4b"
-)
-if (-not $Skip7B) {
-    $models += "qwen2.5:7b"
-}
-
-function Test-ModelInstalled([string]$name, [string[]]$existing) {
-    if ($existing -contains $name) { return $true }
-    if (-not $name.Contains(":") -and ($existing -contains "$name`:latest")) { return $true }
-    return $false
-}
-
-$pending = @()
-foreach ($model in $models) {
-    if (-not $ForceUpdate -and (Test-ModelInstalled $model $installedNames)) {
-        Write-Host "  [OK] $model já instalado (pulando)." -ForegroundColor Green
-    } else {
-        $pending += $model
+    New-Item -ItemType Directory -Path $modelsDir -Force | Out-Null
+    Write-Host "  Baixando GGUF via CDN Hugging Face (com retomada automática)..." -ForegroundColor Yellow
+    & curl.exe -L -C - --fail -o $ggufPath $hfUrl
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Falha ao baixar $ggufFile (código $LASTEXITCODE). Execute novamente para retomar."
+        exit $LASTEXITCODE
     }
-}
 
-Write-Host "[3/3] Provisionando modelos pendentes ($($pending.Count) de $($models.Count))..." -ForegroundColor Cyan
-if ($pending.Count -eq 0) {
-    Write-Host "  Todos os modelos recomendados já estão prontos na máquina!" -ForegroundColor Green
-} else {
-    foreach ($m in $pending) {
-        Write-Host "  -> ollama pull $m" -ForegroundColor White
-        & $ollamaBin pull $m
+    $modelfileContent = @"
+FROM ./$ggufFile
+PARAMETER num_ctx 4096
+PARAMETER num_thread 4
+PARAMETER num_gpu -1
+"@
+    Set-Content -Path $modelfilePath -Value $modelfileContent -Encoding ASCII
+
+    Write-Host "  Registrando modelo local via 'ollama create deepseek-r1:1.5b -f ./Modelfile'..." -ForegroundColor Cyan
+    Push-Location $modelsDir
+    try {
+        & $ollamaBin create deepseek-r1:1.5b -f ./Modelfile
         if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Falha ao baixar $m (código $LASTEXITCODE). Execute novamente para retomar de onde parou."
+            Write-Error "Falha ao executar 'ollama create deepseek-r1:1.5b' (código $LASTEXITCODE)."
+            exit $LASTEXITCODE
         }
+    } finally {
+        Pop-Location
+    }
+    Write-Host "  [OK] deepseek-r1:1.5b pronto para uso em http://127.0.0.1:11434." -ForegroundColor Green
+}
+
+Write-Host "[4/4] Verificando modelo de embeddings RAG local (nomic-embed-text, ~274 MB)..." -ForegroundColor Cyan
+if (Test-ModelInstalled "nomic-embed-text") {
+    Write-Host "  [OK] nomic-embed-text já instalado." -ForegroundColor Green
+} else {
+    & $ollamaBin pull nomic-embed-text
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Falha ao baixar nomic-embed-text (código $LASTEXITCODE). Execute novamente para retomar."
+    } else {
+        Write-Host "  [OK] nomic-embed-text instalado." -ForegroundColor Green
     }
 }
 
-Write-Host "Provisionamento concluído! O backend já pode consumir http://127.0.0.1:11434." -ForegroundColor Green
+Write-Host "Provisionamento concluído! Backend (8000) e Frontend (3000) já podem consumir http://127.0.0.1:11434." -ForegroundColor Green

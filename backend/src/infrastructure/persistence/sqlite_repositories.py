@@ -226,12 +226,12 @@ _DEFAULT_PROFILES = (
     ),
     LlmProfile(
         id="prof-ollama",
-        name="Ollama local",
+        name="Ollama local (DeepSeek R1 1.5B)",
         kind="ollama",
-        base_url="http://localhost:11434/v1",
+        base_url="http://127.0.0.1:11434/v1",
         api_key="",
-        model_id="qwen2.5vl:7b",
-        role="vision_enricher",
+        model_id="deepseek-r1:1.5b",
+        role="parser_helper",
         is_active=False,
     ),
 )

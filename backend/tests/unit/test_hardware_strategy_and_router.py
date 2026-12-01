@@ -17,7 +17,6 @@ from src.domain import (
     InstalledModelInfo,
     LoadedModelInfo,
     LocalRuntimeStatus,
-    ModelPullProgress,
     PipelineRole,
 )
 from src.infrastructure.llm.ollama_runtime_adapter import GTX_1650_PRESETS
@@ -54,18 +53,6 @@ class _FakeHttpLocalRuntime(ILocalLlmRuntimePort):
                 else ()
             ),
         )
-
-    def update_model(self, model_name: str) -> ModelPullProgress:
-        return ModelPullProgress(
-            model_name=model_name,
-            status="completed",
-            completed_bytes=100,
-            total_bytes=100,
-            percent=100,
-        )
-
-    def get_update_progress(self, model_name: str) -> ModelPullProgress:
-        return self.update_model(model_name)
 
     def get_hardware_presets(self) -> list[HardwarePreset]:
         return list(GTX_1650_PRESETS)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""FastAPI routes for passive local Ollama inspection, model updates, and role routing."""
+"""FastAPI routes for passive local Ollama inspection and role routing."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from src.domain import (
     HardwarePreset,
     InstalledModelInfo,
     LocalRuntimeStatus,
-    ModelPullProgress,
     PipelineRole,
 )
 from src.presentation.dependencies import ServiceContainer, get_container
@@ -98,30 +97,6 @@ class LocalRuntimeStatusOut(BaseModel):
         )
 
 
-class UpdateModelRequest(BaseModel):
-    model_name: str
-
-
-class ModelPullProgressOut(BaseModel):
-    model_name: str
-    status: str
-    completed_bytes: int
-    total_bytes: int
-    percent: int
-    error: str | None = None
-
-    @classmethod
-    def from_domain(cls, p: ModelPullProgress) -> ModelPullProgressOut:
-        return cls(
-            model_name=p.model_name,
-            status=p.status,
-            completed_bytes=p.completed_bytes,
-            total_bytes=p.total_bytes,
-            percent=p.percent,
-            error=p.error,
-        )
-
-
 class RoleBindingsOut(BaseModel):
     bindings: dict[str, str]
 
@@ -137,24 +112,6 @@ def get_local_llm_status(
 ) -> LocalRuntimeStatusOut:
     status, presets = container.inspect_local_llm.execute()
     return LocalRuntimeStatusOut.from_domain(status, presets)
-
-
-@router.post("/models/update", response_model=ModelPullProgressOut)
-def update_local_model(
-    payload: UpdateModelRequest,
-    container: ServiceContainer = Depends(get_container),
-) -> ModelPullProgressOut:
-    progress = container.update_local_model.execute(payload.model_name)
-    return ModelPullProgressOut.from_domain(progress)
-
-
-@router.get("/models/update/{model_name:path}", response_model=ModelPullProgressOut)
-def get_update_progress(
-    model_name: str,
-    container: ServiceContainer = Depends(get_container),
-) -> ModelPullProgressOut:
-    progress = container.update_local_model.get_progress(model_name)
-    return ModelPullProgressOut.from_domain(progress)
 
 
 @router.get("/roles", response_model=RoleBindingsOut)

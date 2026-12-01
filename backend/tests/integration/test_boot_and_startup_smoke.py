@@ -17,7 +17,6 @@ from src.domain import (
     HardwarePreset,
     ILocalLlmRuntimePort,
     LocalRuntimeStatus,
-    ModelPullProgress,
 )
 from src.infrastructure.llm.ollama_runtime_adapter import GTX_1650_PRESETS
 from src.infrastructure.persistence.sqlite_repositories import SqliteQuestionRepository
@@ -35,14 +34,6 @@ class _OfflineOllamaStub(ILocalLlmRuntimePort):
             loaded_models=(),
             installed_models=(),
         )
-
-    def update_model(self, model_name: str) -> ModelPullProgress:
-        return ModelPullProgress(
-            model_name=model_name, status="idle", completed_bytes=0, total_bytes=0, percent=0
-        )
-
-    def get_update_progress(self, model_name: str) -> ModelPullProgress:
-        return self.update_model(model_name)
 
     def get_hardware_presets(self) -> list[HardwarePreset]:
         return list(GTX_1650_PRESETS)

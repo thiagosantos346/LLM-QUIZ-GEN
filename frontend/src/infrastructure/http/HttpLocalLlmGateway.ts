@@ -37,54 +37,26 @@ export interface LocalRuntimeStatusDto {
   readonly presets: readonly HardwarePresetDto[];
 }
 
-export interface ModelPullProgressDto {
-  readonly model_name: string;
-  readonly status: string;
-  readonly completed_bytes: number;
-  readonly total_bytes: number;
-  readonly percent: number;
-  readonly error: string | null;
-}
-
 export const FALLBACK_GTX_1650_PRESETS: readonly HardwarePresetDto[] = [
   {
-    model_name: "nomic-embed-text",
-    label: "Nomic Embed Text (RAG Local)",
-    role: "embeddings",
-    vram_estimate_mb: 320,
-    size_gb: 0.3,
-    speed_hint: "Ultra rápido (~15 ms/chunk)",
-    description: "Embeddings vetoriais locais com custo zero e ~320 MB de VRAM.",
-    is_installed: false,
-  },
-  {
-    model_name: "qwen3:4b",
-    label: "Qwen 3 4B (Blind Solver / Raciocínio)",
+    model_name: "deepseek-r1:1.5b",
+    label: "DeepSeek R1 Distill 1.5B • Q4_K_M",
     role: "blind_solver",
-    vram_estimate_mb: 2800,
-    size_gb: 2.5,
-    speed_hint: "Rápido (~35 tok/s na GTX 1650)",
-    description: "100% residente nos 4 GB de VRAM com KV Cache q8_0 para auditoria cega.",
+    vram_estimate_mb: 1100,
+    size_gb: 1.1,
+    speed_hint: "Ultra rápido (~65 tok/s na GTX 1650)",
+    description:
+      "100% residente nos 4 GB de VRAM (~1.1 GB) para raciocínio, Blind Solver e geração local rápida.",
     is_installed: false,
   },
   {
-    model_name: "qwen2.5vl:3b",
-    label: "Qwen 2.5 VL 3B (Visão / Diagramas)",
-    role: "vision_enricher",
-    vram_estimate_mb: 2600,
-    size_gb: 2.3,
-    speed_hint: "Rápido (~30 tok/s)",
-    description: "Extração e descrição multimodal de gráficos, tabelas e diagramas.",
-    is_installed: false,
-  },
-  {
-    model_name: "qwen2.5:7b",
-    label: "Qwen 2.5 7B (Híbrido GPU + RAM)",
-    role: "generation",
-    vram_estimate_mb: 3700,
-    size_gb: 4.7,
-    speed_hint: "Moderado (22 camadas GPU + 16 GB RAM)",
-    description: "Maior capacidade para geração usando offloading parcial seguro (sem OOM).",
+    model_name: "nomic-embed-text",
+    label: "Nomic Embed Text • RAG Local",
+    role: "embeddings",
+    vram_estimate_mb: 275,
+    size_gb: 0.27,
+    speed_hint: "Ultra rápido (~15 ms/chunk)",
+    description: "Embeddings vetoriais locais com custo zero e ~275 MB de VRAM.",
     is_installed: false,
   },
 ];
@@ -101,8 +73,6 @@ export const FALLBACK_LOCAL_STATUS: LocalRuntimeStatusDto = {
 
 export interface ILocalLlmGateway {
   getStatus(): Promise<LocalRuntimeStatusDto>;
-  updateModel(modelName: string): Promise<ModelPullProgressDto>;
-  getUpdateProgress(modelName: string): Promise<ModelPullProgressDto>;
   getRoleBindings(): Promise<Partial<Record<LocalPipelineRoleId, string>>>;
   setRoleBinding(
     role: LocalPipelineRoleId,
@@ -127,33 +97,6 @@ export class HttpLocalLlmGateway implements ILocalLlmGateway {
     } catch {
       return FALLBACK_LOCAL_STATUS;
     }
-  }
-
-  async updateModel(modelName: string): Promise<ModelPullProgressDto> {
-    const resp = await this.fetchFn(`${this.baseUrl}/api/v1/local-llm/models/update`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model_name: modelName }),
-    });
-    if (!resp.ok) throw new Error(`Falha ao atualizar ${modelName} (HTTP ${resp.status}).`);
-    return (await resp.json()) as ModelPullProgressDto;
-  }
-
-  async getUpdateProgress(modelName: string): Promise<ModelPullProgressDto> {
-    const resp = await this.fetchFn(
-      `${this.baseUrl}/api/v1/local-llm/models/update/${encodeURIComponent(modelName)}`
-    );
-    if (!resp.ok) {
-      return {
-        model_name: modelName,
-        status: "idle",
-        completed_bytes: 0,
-        total_bytes: 0,
-        percent: 0,
-        error: null,
-      };
-    }
-    return (await resp.json()) as ModelPullProgressDto;
   }
 
   async getRoleBindings(): Promise<Partial<Record<LocalPipelineRoleId, string>>> {
@@ -187,10 +130,10 @@ export class HttpLocalLlmGateway implements ILocalLlmGateway {
 }
 
 export class InMemoryLocalLlmGateway implements ILocalLlmGateway {
-  private installed: InstalledModelDto[] = [
-    { name: "nomic-embed-text:latest", size_mb: 274, modified_at: "2026-11-30T10:00:00Z" },
-    { name: "qwen3:4b", size_mb: 2560, modified_at: "2026-11-30T10:05:00Z" },
-    { name: "llama3.2:3b", size_mb: 2048, modified_at: "2026-11-30T10:10:00Z" },
+  private readonly installed: InstalledModelDto[] = [
+    { name: "deepseek-r1:1.5b", size_mb: 1120, modified_at: "2026-12-01T09:00:00Z" },
+    { name: "nomic-embed-text:latest", size_mb: 274, modified_at: "2026-12-01T09:01:00Z" },
+    { name: "llama3.2:3b", size_mb: 2048, modified_at: "2026-12-01T09:05:00Z" },
   ];
   private bindings: Partial<Record<LocalPipelineRoleId, string>> = {};
 
@@ -205,35 +148,14 @@ export class InMemoryLocalLlmGateway implements ILocalLlmGateway {
       online: true,
       endpoint: "http://127.0.0.1:11434",
       vram_total_mb: 4096,
-      vram_used_mb: 320,
-      loaded_models: [{ name: "nomic-embed-text:latest", size_vram_mb: 320, size_total_mb: 320 }],
+      vram_used_mb: 1100,
+      loaded_models: [{ name: "deepseek-r1:1.5b", size_vram_mb: 1100, size_total_mb: 1120 }],
       installed_models: this.installed,
       presets: FALLBACK_GTX_1650_PRESETS.map((p) => ({
         ...p,
         is_installed: hasModel(p.model_name),
       })),
     };
-  }
-
-  async updateModel(modelName: string): Promise<ModelPullProgressDto> {
-    if (!this.installed.some((m) => m.name === modelName)) {
-      this.installed = [
-        ...this.installed,
-        { name: modelName, size_mb: 2300, modified_at: new Date().toISOString() },
-      ];
-    }
-    return {
-      model_name: modelName,
-      status: "completed",
-      completed_bytes: 100,
-      total_bytes: 100,
-      percent: 100,
-      error: null,
-    };
-  }
-
-  async getUpdateProgress(modelName: string): Promise<ModelPullProgressDto> {
-    return this.updateModel(modelName);
   }
 
   async getRoleBindings(): Promise<Partial<Record<LocalPipelineRoleId, string>>> {

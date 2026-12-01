@@ -61,13 +61,3 @@ class LocalRuntimeStatus:
     vram_used_mb: int
     loaded_models: tuple[LoadedModelInfo, ...]
     installed_models: tuple[InstalledModelInfo, ...]
-
-
-@dataclass(frozen=True)
-class ModelPullProgress:
-    model_name: str
-    status: str
-    completed_bytes: int
-    total_bytes: int
-    percent: int
-    error: str | None = None

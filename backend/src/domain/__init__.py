@@ -24,7 +24,6 @@ from src.domain.local_runtime import (
     InstalledModelInfo,
     LoadedModelInfo,
     LocalRuntimeStatus,
-    ModelPullProgress,
     PipelineRole,
 )
 from src.domain.ports import (
@@ -93,7 +92,6 @@ __all__ = [
     "LlmRole",
     "LoadedModelInfo",
     "LocalRuntimeStatus",
-    "ModelPullProgress",
     "ParsedPage",
     "ParsedTextBlock",
     "PipelineRole",

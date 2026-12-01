@@ -280,7 +280,7 @@ export const seedProviderProfiles = (): LlmProviderProfile[] => [
     apiKey: "", modelId: "llama-3.3-70b-versatile", role: "auditor",
   }),
   LlmProviderProfile.create({
-    id: "prof-ollama", name: "Ollama local", kind: "ollama", baseUrl: "http://localhost:11434/v1",
-    apiKey: "", modelId: "qwen2.5:7b", role: "blind_solver",
+    id: "prof-ollama", name: "Ollama local", kind: "ollama", baseUrl: "http://127.0.0.1:11434/v1",
+    apiKey: "", modelId: "deepseek-r1:1.5b", role: "blind_solver",
   }),
 ];
