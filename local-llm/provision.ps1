@@ -10,7 +10,9 @@
   4. Garante `nomic-embed-text` (~274 MB) para embeddings RAG locais.
 #>
 param(
-    [switch]$ForceRecreate
+    [switch]$ForceRecreate,
+    [string]$HfToken = "",
+    [switch]$Login
 )
 
 $ErrorActionPreference = "Stop"
@@ -150,6 +152,29 @@ if (-not $ForceRecreate -and (Test-ModelInstalled "deepseek-r1:1.5b")) {
         if (-not $hfBin) {
             Write-Error "CLI 'hf' não encontrada após instalar 'huggingface_hub'."
             exit 1
+        }
+
+        if ($HfToken) {
+            $env:HF_TOKEN = $HfToken
+        }
+        if ($Login) {
+            Write-Host "  Autenticando no Hugging Face CLI (hf auth login)..." -ForegroundColor Cyan
+            & $hfBin auth login
+            if ($LASTEXITCODE -ne 0) {
+                Write-Error "Falha na autenticação via 'hf auth login' (código $LASTEXITCODE)."
+                exit $LASTEXITCODE
+            }
+        } elseif (-not $env:HF_TOKEN) {
+            & $hfBin auth whoami 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Sessão Hugging Face não autenticada (downloads anônimos podem sofrer throttling)."
+                Write-Host "  Dica: autentique uma vez com:  & `"$hfBin`" auth login" -ForegroundColor Yellow
+                Write-Host "  Ou passe o token:              .\local-llm\provision.ps1 -HfToken hf_SEU_TOKEN" -ForegroundColor Yellow
+            } else {
+                Write-Host "  [OK] Sessão Hugging Face autenticada detectada." -ForegroundColor Green
+            }
+        } else {
+            Write-Host "  [OK] Autenticação Hugging Face ativa via HF_TOKEN." -ForegroundColor Green
         }
 
         Write-Host "  Executando: hf download $hfRepoId $hfFileName --local-dir $modelsDir" -ForegroundColor Yellow

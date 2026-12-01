@@ -13,6 +13,20 @@ O backend (`8000`) e o frontend (`3000`) atuam exclusivamente como **clientes HT
 
 ## Como Provisionar (Windows PowerShell)
 
+Para evitar limitação de velocidade (throttling) em downloads anônimos do Hugging Face, autentique uma única vez com seu token gratuito (`Read` em https://huggingface.co/settings/tokens):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\local-llm\provision.ps1 -Login
+```
+
+Ou passe o token diretamente (ou via variável `HF_TOKEN`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\local-llm\provision.ps1 -HfToken hf_SEU_TOKEN
+```
+
+Nas próximas execuções (já autenticado):
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\local-llm\provision.ps1
 ```
