@@ -1,12 +1,12 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+﻿# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
-  Provisionamento rápido e determinístico do runtime Ollama para GTX 1650 (4 GB VRAM).
+  Provisionamento rápido e determinístico do runtime Ollama para GTX 1650 (4 GB VRAM) via ModelScope.
 .DESCRIPTION
   1. Configura variáveis de ambiente otimizadas para NVIDIA GTX 1650 (4 GB VRAM) + i5-11300H.
   2. Verifica se o daemon Ollama responde em http://127.0.0.1:11434/api/tags (inicia apenas se parado).
-  3. Garante `deepseek-r1:1.5b` (Q4_K_M, ~1.1 GB) baixado via CDN Hugging Face (curl.exe -L -C -)
-     e registrado localmente via `ollama create deepseek-r1:1.5b -f ./Modelfile`.
+  3. Garante `deepseek-r1:1.5b` (Q4_K_M, ~1.1 GB) baixado via ModelScope SDK (`unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF`)
+     com limpeza automática de parciais corrompidos e registro via `ollama create deepseek-r1:1.5b -f ./Modelfile`.
   4. Garante `nomic-embed-text` (~274 MB) para embeddings RAG locais.
 #>
 param(
@@ -46,6 +46,20 @@ if (-not $ollamaCmd) {
     $ollamaBin = $ollamaCmd.Source
 }
 
+function Resolve-PythonBin {
+    $repoRoot = Split-Path -Parent $PSScriptRoot
+    $venvPy = Join-Path $repoRoot "backend\.venv\Scripts\python.exe"
+    if (Test-Path $venvPy) {
+        return $venvPy
+    }
+    $sysPy = Get-Command python -ErrorAction SilentlyContinue
+    if ($sysPy) {
+        return $sysPy.Source
+    }
+    Write-Error "Python não encontrado em $venvPy nem no PATH."
+    exit 1
+}
+
 function Test-OllamaApi {
     try {
         $resp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2
@@ -83,25 +97,70 @@ function Test-ModelInstalled([string]$modelName) {
 }
 
 $modelsDir = Join-Path $PSScriptRoot "models"
-$ggufFile = "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"
-$ggufPath = Join-Path $modelsDir $ggufFile
 $modelfilePath = Join-Path $modelsDir "Modelfile"
-$hfUrl = "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"
+$minValidBytes = 1000000000
+$msRepoId = "unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF"
 
-Write-Host "[3/4] Verificando modelo principal deepseek-r1:1.5b (Q4_K_M, ~1.1 GB)..." -ForegroundColor Cyan
+Write-Host "[3/4] Verificando modelo principal deepseek-r1:1.5b (Q4_K_M, ~1.1 GB via ModelScope)..." -ForegroundColor Cyan
 if (-not $ForceRecreate -and (Test-ModelInstalled "deepseek-r1:1.5b")) {
     Write-Host "  [OK] deepseek-r1:1.5b já registrado no Ollama." -ForegroundColor Green
 } else {
     New-Item -ItemType Directory -Path $modelsDir -Force | Out-Null
-    Write-Host "  Baixando GGUF via CDN Hugging Face (com retomada automática)..." -ForegroundColor Yellow
-    & curl.exe -L -C - --fail -o $ggufPath $hfUrl
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "Falha ao baixar $ggufFile (código $LASTEXITCODE). Execute novamente para retomar."
-        exit $LASTEXITCODE
+
+    # Remove arquivos .gguf incompletos/corrompidos (< 1 GB) para evitar mistura de chunks de CDNs
+    $partialGgufs = Get-ChildItem -Path $modelsDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Length -lt $minValidBytes }
+    foreach ($stale in $partialGgufs) {
+        Write-Host "  Removendo parcial incompleto: $($stale.Name) ($([math]::Round($stale.Length / 1MB, 1)) MB)" -ForegroundColor Yellow
+        Remove-Item -Path $stale.FullName -Force
     }
 
+    $existingValid = Get-ChildItem -Path $modelsDir -Filter "*Q4_K_M.gguf" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Length -ge $minValidBytes } |
+        Select-Object -First 1
+
+    if (-not $existingValid) {
+        $pythonBin = Resolve-PythonBin
+        Write-Host "  Usando Python: $pythonBin" -ForegroundColor DarkGray
+
+        & $pythonBin -c "import modelscope" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "  Instalando pacote 'modelscope'..." -ForegroundColor Yellow
+            & $pythonBin -m pip install -q modelscope
+            if ($LASTEXITCODE -ne 0) {
+                Write-Error "Falha ao instalar 'modelscope' via pip (código $LASTEXITCODE)."
+                exit $LASTEXITCODE
+            }
+        }
+
+        Write-Host "  Baixando DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf via ModelScope ($msRepoId)..." -ForegroundColor Yellow
+        $pyScript = @"
+from modelscope import snapshot_download
+snapshot_download(
+    "$msRepoId",
+    allow_patterns=["*Q4_K_M.gguf"],
+    local_dir=r"$modelsDir",
+)
+"@
+        & $pythonBin -c $pyScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Falha ao baixar modelo via ModelScope (código $LASTEXITCODE). Execute novamente para retomar."
+            exit $LASTEXITCODE
+        }
+
+        $existingValid = Get-ChildItem -Path $modelsDir -Filter "*Q4_K_M.gguf" -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Length -ge $minValidBytes } |
+            Select-Object -First 1
+    }
+
+    if (-not $existingValid) {
+        Write-Error "Nenhum arquivo *Q4_K_M.gguf válido (>= 1 GB) encontrado em $modelsDir após o download."
+        exit 1
+    }
+
+    $ggufFileName = $existingValid.Name
     $modelfileContent = @"
-FROM ./$ggufFile
+FROM ./$ggufFileName
 PARAMETER num_ctx 4096
 PARAMETER num_thread 4
 PARAMETER num_gpu -1
