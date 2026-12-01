@@ -1,12 +1,12 @@
 ﻿# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
-  Provisionamento rápido e determinístico do runtime Ollama para GTX 1650 (4 GB VRAM) via ModelScope.
+  Provisionamento rápido e determinístico do runtime Ollama para GTX 1650 (4 GB VRAM) via Hugging Face CLI (`hf download`).
 .DESCRIPTION
   1. Configura variáveis de ambiente otimizadas para NVIDIA GTX 1650 (4 GB VRAM) + i5-11300H.
   2. Verifica se o daemon Ollama responde em http://127.0.0.1:11434/api/tags (inicia apenas se parado).
-  3. Garante `deepseek-r1:1.5b` (Q4_K_M, ~1.1 GB) baixado via ModelScope SDK (`unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF`)
-     com limpeza automática de parciais corrompidos e registro via `ollama create deepseek-r1:1.5b -f ./Modelfile`.
+  3. Garante `huggingface_hub` (`hf`) na `.venv`, baixa `DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf`
+     via `hf download` para `local-llm/models/` e registra com `ollama create deepseek-r1:1.5b -f ./Modelfile`.
   4. Garante `nomic-embed-text` (~274 MB) para embeddings RAG locais.
 #>
 param(
@@ -60,6 +60,19 @@ function Resolve-PythonBin {
     exit 1
 }
 
+function Resolve-HfCli([string]$pythonBin) {
+    $scriptsDir = Split-Path -Parent $pythonBin
+    $venvHf = Join-Path $scriptsDir "hf.exe"
+    if (Test-Path $venvHf) {
+        return $venvHf
+    }
+    $sysHf = Get-Command hf -ErrorAction SilentlyContinue
+    if ($sysHf) {
+        return $sysHf.Source
+    }
+    return $null
+}
+
 function Test-OllamaApi {
     try {
         $resp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get -TimeoutSec 2
@@ -99,15 +112,16 @@ function Test-ModelInstalled([string]$modelName) {
 $modelsDir = Join-Path $PSScriptRoot "models"
 $modelfilePath = Join-Path $modelsDir "Modelfile"
 $minValidBytes = 1000000000
-$msRepoId = "unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF"
+$hfRepoId = "bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF"
+$hfFileName = "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf"
 
-Write-Host "[3/4] Verificando modelo principal deepseek-r1:1.5b (Q4_K_M, ~1.1 GB via ModelScope)..." -ForegroundColor Cyan
+Write-Host "[3/4] Verificando modelo principal deepseek-r1:1.5b (Q4_K_M, ~1.1 GB via hf CLI)..." -ForegroundColor Cyan
 if (-not $ForceRecreate -and (Test-ModelInstalled "deepseek-r1:1.5b")) {
     Write-Host "  [OK] deepseek-r1:1.5b já registrado no Ollama." -ForegroundColor Green
 } else {
     New-Item -ItemType Directory -Path $modelsDir -Force | Out-Null
 
-    # Remove arquivos .gguf incompletos/corrompidos (< 1 GB) para evitar mistura de chunks de CDNs
+    # Remove arquivos .gguf incompletos/corrompidos (< 1 GB)
     $partialGgufs = Get-ChildItem -Path $modelsDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Length -lt $minValidBytes }
     foreach ($stale in $partialGgufs) {
@@ -121,30 +135,27 @@ if (-not $ForceRecreate -and (Test-ModelInstalled "deepseek-r1:1.5b")) {
 
     if (-not $existingValid) {
         $pythonBin = Resolve-PythonBin
-        Write-Host "  Usando Python: $pythonBin" -ForegroundColor DarkGray
+        $hfBin = Resolve-HfCli $pythonBin
 
-        & $pythonBin -c "import modelscope" 2>$null
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "  Instalando pacote 'modelscope'..." -ForegroundColor Yellow
-            & $pythonBin -m pip install -q modelscope
+        if (-not $hfBin) {
+            Write-Host "  Instalando/atualizando 'huggingface_hub' (CLI hf)..." -ForegroundColor Yellow
+            & $pythonBin -m pip install -U -q huggingface_hub
             if ($LASTEXITCODE -ne 0) {
-                Write-Error "Falha ao instalar 'modelscope' via pip (código $LASTEXITCODE)."
+                Write-Error "Falha ao instalar 'huggingface_hub' via pip (código $LASTEXITCODE)."
                 exit $LASTEXITCODE
             }
+            $hfBin = Resolve-HfCli $pythonBin
         }
 
-        Write-Host "  Baixando DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf via ModelScope ($msRepoId)..." -ForegroundColor Yellow
-        $pyScript = @"
-from modelscope import snapshot_download
-snapshot_download(
-    "$msRepoId",
-    allow_patterns=["*Q4_K_M.gguf"],
-    local_dir=r"$modelsDir",
-)
-"@
-        & $pythonBin -c $pyScript
+        if (-not $hfBin) {
+            Write-Error "CLI 'hf' não encontrada após instalar 'huggingface_hub'."
+            exit 1
+        }
+
+        Write-Host "  Executando: hf download $hfRepoId $hfFileName --local-dir $modelsDir" -ForegroundColor Yellow
+        & $hfBin download $hfRepoId $hfFileName --local-dir $modelsDir
         if ($LASTEXITCODE -ne 0) {
-            Write-Error "Falha ao baixar modelo via ModelScope (código $LASTEXITCODE). Execute novamente para retomar."
+            Write-Error "Falha ao baixar $hfFileName via 'hf download' (código $LASTEXITCODE). Execute novamente para retomar."
             exit $LASTEXITCODE
         }
 

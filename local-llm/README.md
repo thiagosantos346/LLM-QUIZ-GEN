@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -File .\local-llm\provision.ps1
 O script:
 1. Aplica `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `OLLAMA_MAX_LOADED_MODELS=1`, `OLLAMA_NUM_PARALLEL=1` e `OLLAMA_HOST=127.0.0.1:11434`.
 2. Verifica `http://127.0.0.1:11434/api/tags` e sobe `ollama serve` apenas se estiver parado.
-3. Limpa eventuais `.gguf` incompletos (`< 1 GB`) em `local-llm/models/`, garante o pacote `modelscope` na `.venv` do backend (ou `python` do `PATH`), baixa `DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf` via **ModelScope SDK** (`unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF`), gera `local-llm/models/Modelfile` (`num_ctx 4096`, `num_thread 4`, `num_gpu -1`) e registra `deepseek-r1:1.5b` via `ollama create`.
+3. Limpa eventuais `.gguf` incompletos (`< 1 GB`) em `local-llm/models/`, garante `huggingface_hub` (`hf` CLI) na `.venv` do backend, executa `hf download bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf --local-dir local-llm/models`, gera `local-llm/models/Modelfile` (`num_ctx 4096`, `num_thread 4`, `num_gpu -1`) e registra `deepseek-r1:1.5b` via `ollama create`.
 4. Garante `nomic-embed-text` para o RAG local.
 
 Use `-ForceRecreate` para recriar `deepseek-r1:1.5b` a partir do GGUF local.
