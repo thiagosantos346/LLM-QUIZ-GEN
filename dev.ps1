@@ -19,10 +19,14 @@ if (-not (Test-Path $uvicornExe)) {
     exit 1
 }
 
-Write-Host "[1/3] Iniciando Backend FastAPI em http://0.0.0.0:8000..." -ForegroundColor Cyan
+$env:OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+$env:EXAM_ENGINE_EMBED_URL = "http://127.0.0.1:11434/v1"
+$env:EXAM_ENGINE_EMBED_MODEL = "nomic-embed-text"
+
+Write-Host "[1/3] Iniciando Backend FastAPI em http://0.0.0.0:8000 (Ollama: deepseek-r1:1.5b + nomic-embed-text)..." -ForegroundColor Cyan
 $backendProc = Start-Process `
     -FilePath $uvicornExe `
-    -ArgumentList "src.presentation.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload" `
+    -ArgumentList "src.presentation.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "src" `
     -WorkingDirectory $backendDir `
     -PassThru `
     -NoNewWindow
