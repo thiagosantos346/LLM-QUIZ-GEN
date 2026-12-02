@@ -93,6 +93,17 @@ class PdfRoleClassifierService:
             return "EXAM_BOOKLET"
         if has_gabarito_hint and key_pairs >= 1:
             return "ANSWER_KEY"
+        if any(
+            marker in low_text
+            for marker in (
+                "prova objetiva",
+                "caderno de questoes",
+                "caderno de prova",
+                "questoes objetivas",
+                "folha de respostas",
+            )
+        ):
+            return "EXAM_BOOKLET"
         return "KNOWLEDGE_MATERIAL"
 
     def extract_signature(
