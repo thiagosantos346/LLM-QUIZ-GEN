@@ -8,6 +8,8 @@ import type {
   DocumentVaultListDto,
   ExamCategorySectionDto,
   StoredPdfDocumentDto,
+  UploadPoolFailure,
+  UploadPoolProgress,
 } from "@/infrastructure";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
@@ -31,6 +33,8 @@ export function DocumentVaultTab({ notices, onExtracted, onNotify }: DocumentVau
     all_documents: [],
   });
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadPoolProgress | null>(null);
+  const [uploadFailures, setUploadFailures] = useState<readonly UploadPoolFailure[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [manualKeyByExam, setManualKeyByExam] = useState<Record<string, string>>({});
   const [categoriesByPair, setCategoriesByPair] = useState<
@@ -60,12 +64,23 @@ export function DocumentVaultTab({ notices, onExtracted, onNotify }: DocumentVau
     if (!fileList || fileList.length === 0) return;
     setBusy(true);
     setError(null);
+    setUploadFailures([]);
+    setUploadProgress(null);
+    const failed: UploadPoolFailure[] = [];
     try {
-      const uploaded = await vault.uploadDocuments(Array.from(fileList));
+      const uploaded = await vault.uploadDocuments(Array.from(fileList), {
+        concurrency: 4,
+        retries: 2,
+        onProgress: (p) => setUploadProgress(p),
+        onFileError: (f) => {
+          failed.push(f);
+          setUploadFailures([...failed]);
+        },
+      });
       await reload();
       onNotify?.(
-        "success",
-        `${uploaded.length} PDF(s) catalogado(s) no Cofre (sem extração automática).`
+        failed.length > 0 ? "error" : "success",
+        `${uploaded.length} PDF(s) catalogado(s) no Cofre${failed.length > 0 ? ` (${failed.length} falha(s))` : ""}.`
       );
       if (uploaded.some((d) => d.detected_kind === "EXAM")) {
         setSubTab("orphan_exams");
@@ -76,6 +91,7 @@ export function DocumentVaultTab({ notices, onExtracted, onNotify }: DocumentVau
       onNotify?.("error", msg);
     } finally {
       setBusy(false);
+      setUploadProgress(null);
     }
   };
 
@@ -245,6 +261,46 @@ export function DocumentVaultTab({ notices, onExtracted, onNotify }: DocumentVau
           </button>
         </div>
       </div>
+
+      {uploadProgress && (
+        <div className="space-y-1.5 rounded-2xl bg-indigo-50 p-3 text-xs ring-1 ring-indigo-200">
+          <div className="flex items-center justify-between font-semibold text-indigo-900">
+            <span>
+              Pool HTTP (4 conexões): {uploadProgress.completed} / {uploadProgress.total} ·{" "}
+              {uploadProgress.currentFile}
+            </span>
+            <span>{uploadProgress.percent}%</span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label="Progresso do envio ao Cofre"
+            aria-valuenow={uploadProgress.percent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="h-2 w-full overflow-hidden rounded-full bg-indigo-100"
+          >
+            <div
+              className="h-full bg-indigo-600 transition-all"
+              style={{ width: `${uploadProgress.percent}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {uploadFailures.length > 0 && (
+        <div className="rounded-2xl bg-amber-50 p-3 text-xs text-amber-900 ring-1 ring-amber-200">
+          <p className="font-semibold">
+            {uploadFailures.length} arquivo(s) não puderam ser enviados:
+          </p>
+          <ul className="mt-1 list-disc pl-4">
+            {uploadFailures.slice(0, 5).map((f) => (
+              <li key={f.filename}>
+                {f.filename}: {f.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="rounded-2xl bg-red-50 px-4 py-2 text-xs font-medium text-red-800 ring-1 ring-red-200">

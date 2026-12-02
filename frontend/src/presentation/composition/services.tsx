@@ -151,6 +151,9 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
   const audit = new AuditQuestionQualityUseCase(QuestionQualityAuditChain.default(gateway), questions, gateway);
   const extractor = new SyllabusExtractorService();
   const batchHttp = new HttpBatchExtractor();
+  const vault: IDocumentVaultGateway = useHttp
+    ? new HttpDocumentVaultGateway()
+    : new InMemoryDocumentVaultGateway();
 
   return {
     questions,
@@ -169,7 +172,40 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
       files: readonly File[],
       onProgress?: (job: BatchJobStatusDto) => void
     ) => {
-      if (useHttp) return batchHttp.extractBatch(files, onProgress);
+      if (useHttp) {
+        const failedFiles: Array<{ filename: string; reason: string }> = [];
+        const uploaded = await vault.uploadDocuments(files, {
+          concurrency: 4,
+          retries: 2,
+          onProgress: (p) => {
+            onProgress?.({
+              job_id: "vault-pool",
+              status: p.completed >= p.total ? "completed" : "running",
+              total_files: p.total,
+              processed_files: p.completed,
+              current_file: p.currentFile,
+              current_step: "Catalogando no Cofre de PDFs (pool HTTP)",
+              progress_percent: p.percent,
+              report: null,
+              error: null,
+            });
+          },
+          onFileError: (f) => failedFiles.push(f),
+        });
+        return {
+          matched_pairs: [],
+          unmatched_exams: uploaded
+            .filter((d) => d.detected_kind === "EXAM")
+            .map((d) => ({ exam_filename: d.filename, exam_uid: d.id, question_count: 0 })),
+          unmatched_answer_keys: uploaded
+            .filter((d) => d.detected_kind === "ANSWER_KEY")
+            .map((d) => ({ answer_key_filename: d.filename, entry_count: 0, file_id: d.id })),
+          knowledge_materials: uploaded
+            .filter((d) => d.detected_kind === "UNKNOWN")
+            .map((d) => ({ filename: d.filename, source_id: d.id })),
+          failed_files: failedFiles,
+        };
+      }
       const fakePdf = new FakePdfExtractor(latency);
       const matched: Array<BatchIngestionReportDto["matched_pairs"][number]> = [];
       for (let i = 0; i < files.length; i += 1) {
@@ -231,7 +267,7 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
     analytics: new GetPerformanceAnalyticsUseCase(attemptsRepo),
     ragCurator: new HttpRagCuratorGateway(),
     localLlm: useHttp ? new HttpLocalLlmGateway() : new InMemoryLocalLlmGateway(),
-    vault: useHttp ? new HttpDocumentVaultGateway() : new InMemoryDocumentVaultGateway(),
+    vault,
     isBackendOffline: () => Boolean(httpQuestions?.isOffline || httpNotices?.isOffline),
     getBackendApiError: () => httpQuestions?.lastApiError ?? httpNotices?.lastApiError ?? null,
     probeBackendHealth: useHttp ? () => checkBackendHealthDetailed() : undefined,

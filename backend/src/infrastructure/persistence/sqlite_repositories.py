@@ -31,10 +31,13 @@ _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
 def init_sqlite_db(db_path: Path) -> None:
-    """Applies idempotent SQLite schema migrations."""
+    """Applies idempotent SQLite schema migrations and enables WAL for concurrent writes."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     sql = _SCHEMA_PATH.read_text(encoding="utf-8")
-    with sqlite3.connect(db_path) as conn:
+    with sqlite3.connect(db_path, timeout=15.0) as conn:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA busy_timeout=15000;")
         conn.executescript(sql)
         cols = {
             str(r[1])
@@ -60,7 +63,8 @@ class SqliteQuestionRepository(IQuestionRepository):
         init_sqlite_db(db_path)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
+        conn = sqlite3.connect(self._db_path, timeout=15.0)
+        conn.execute("PRAGMA busy_timeout=15000;")
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -298,7 +302,8 @@ class SqliteProviderRepository(ILlmProfileRepository):
                 self.save(profile)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
+        conn = sqlite3.connect(self._db_path, timeout=15.0)
+        conn.execute("PRAGMA busy_timeout=15000;")
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -373,7 +378,8 @@ class SqliteRoleRoutingRepository(IRoleRoutingRepository):
         init_sqlite_db(db_path)
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
+        conn = sqlite3.connect(self._db_path, timeout=15.0)
+        conn.execute("PRAGMA busy_timeout=15000;")
         conn.row_factory = sqlite3.Row
         return conn
 

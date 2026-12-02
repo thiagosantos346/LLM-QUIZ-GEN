@@ -144,8 +144,10 @@ def build_container(
     resolved_assets = assets_dir or Path(
         os.getenv("EXAM_ENGINE_ASSETS_DIR", root / "storage" / "assets")
     )
-    resolved_chroma = chroma_dir or Path(
-        os.getenv("EXAM_ENGINE_CHROMA_DIR", root / "storage" / "chroma")
+    resolved_chroma = chroma_dir or (
+        resolved_db.parent / "chroma"
+        if db_path is not None
+        else Path(os.getenv("EXAM_ENGINE_CHROMA_DIR", root / "storage" / "chroma"))
     )
     resolved_documents = documents_dir or (resolved_db.parent / "documents")
     resolved_assets.mkdir(parents=True, exist_ok=True)

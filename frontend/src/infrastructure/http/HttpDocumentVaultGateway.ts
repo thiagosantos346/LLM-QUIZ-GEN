@@ -101,8 +101,32 @@ export interface QuestionReviewPatchDto {
   readonly edital_topic_id?: string;
 }
 
+export interface UploadPoolProgress {
+  readonly completed: number;
+  readonly total: number;
+  readonly failed: number;
+  readonly currentFile: string;
+  readonly percent: number;
+}
+
+export interface UploadPoolFailure {
+  readonly filename: string;
+  readonly reason: string;
+}
+
+export interface UploadPoolOptions {
+  readonly concurrency?: number;
+  readonly retries?: number;
+  readonly retryDelayMs?: number;
+  readonly onProgress?: (progress: UploadPoolProgress) => void;
+  readonly onFileError?: (failure: UploadPoolFailure) => void;
+}
+
 export interface IDocumentVaultGateway {
-  uploadDocuments(files: readonly File[]): Promise<readonly StoredPdfDocumentDto[]>;
+  uploadDocuments(
+    files: readonly File[],
+    options?: UploadPoolOptions
+  ): Promise<readonly StoredPdfDocumentDto[]>;
   listDocuments(): Promise<DocumentVaultListDto>;
   replaceDocument(docId: string, file: File): Promise<StoredPdfDocumentDto>;
   deleteDocument(docId: string): Promise<void>;
@@ -128,39 +152,95 @@ export class HttpDocumentVaultGateway implements IDocumentVaultGateway {
     this.fetchFn = resolveFetch(options.fetchImpl);
   }
 
-  async uploadDocuments(files: readonly File[]): Promise<readonly StoredPdfDocumentDto[]> {
-    const out: StoredPdfDocumentDto[] = [];
-    const maxBytes = 8 * 1024 * 1024;
-    let chunk: File[] = [];
-    let chunkBytes = 0;
+  async uploadDocuments(
+    files: readonly File[],
+    options: UploadPoolOptions = {}
+  ): Promise<readonly StoredPdfDocumentDto[]> {
+    if (files.length === 0) return [];
+    const concurrency = Math.max(1, Math.min(options.concurrency ?? 4, files.length));
+    const maxRetries = Math.max(0, options.retries ?? 2);
+    const retryDelayMs = Math.max(0, options.retryDelayMs ?? 150);
 
-    const flush = async (batch: readonly File[]) => {
-      if (batch.length === 0) return;
-      const form = new FormData();
-      for (const f of batch) form.append("files", f);
-      const resp = await this.fetchFn(`${this.baseUrl}/api/v1/documents/upload`, {
-        method: "POST",
-        body: form,
-      });
-      if (!resp.ok) {
+    const results: StoredPdfDocumentDto[] = [];
+    const failures: UploadPoolFailure[] = [];
+    let cursor = 0;
+    let completed = 0;
+
+    const uploadSingle = async (file: File): Promise<StoredPdfDocumentDto[]> => {
+      let lastErr: unknown;
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        let resp: Response;
+        try {
+          const form = new FormData();
+          form.append("files", file);
+          resp = await this.fetchFn(`${this.baseUrl}/api/v1/documents/upload`, {
+            method: "POST",
+            body: form,
+          });
+        } catch (err) {
+          lastErr = err;
+          if (attempt < maxRetries) {
+            if (retryDelayMs > 0) {
+              await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1)));
+            }
+            continue;
+          }
+          break;
+        }
+        if (resp.ok) {
+          return (await resp.json()) as StoredPdfDocumentDto[];
+        }
         const detail = await readApiErrorDetail(resp);
-        throw new Error(`Erro no upload (HTTP ${resp.status})${detail ? `: ${detail}` : ""}`);
+        const err = new Error(
+          `Erro no upload de ${file.name} (HTTP ${resp.status})${detail ? `: ${detail}` : ""}`
+        );
+        // Never retry 4xx client errors; retry only transient 5xx responses
+        if (resp.status >= 500 && attempt < maxRetries) {
+          lastErr = err;
+          if (retryDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, retryDelayMs * (attempt + 1)));
+          }
+          continue;
+        }
+        throw err;
       }
-      const docs = (await resp.json()) as StoredPdfDocumentDto[];
-      out.push(...docs);
+      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
     };
 
-    for (const f of files) {
-      if (chunk.length > 0 && chunkBytes + (f.size || 0) > maxBytes) {
-        await flush(chunk);
-        chunk = [];
-        chunkBytes = 0;
+    const worker = async (): Promise<void> => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= files.length) return;
+        const file = files[idx]!;
+        try {
+          const uploaded = await uploadSingle(file);
+          results.push(...uploaded);
+        } catch (err) {
+          const failure: UploadPoolFailure = {
+            filename: file.name,
+            reason: err instanceof Error ? err.message : String(err),
+          };
+          failures.push(failure);
+          options.onFileError?.(failure);
+        } finally {
+          completed += 1;
+          options.onProgress?.({
+            completed,
+            total: files.length,
+            failed: failures.length,
+            currentFile: file.name,
+            percent: Math.round((completed / files.length) * 100),
+          });
+        }
       }
-      chunk.push(f);
-      chunkBytes += f.size || 0;
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (results.length === 0 && failures.length > 0) {
+      throw new Error(failures[0]!.reason);
     }
-    await flush(chunk);
-    return out;
+    return results;
   }
 
   async listDocuments(): Promise<DocumentVaultListDto> {
@@ -319,8 +399,13 @@ export class InMemoryDocumentVaultGateway implements IDocumentVaultGateway {
   private pending: ReviewableQuestionDto[] = [];
   private seq = 1;
 
-  async uploadDocuments(files: readonly File[]): Promise<readonly StoredPdfDocumentDto[]> {
-    const created: StoredPdfDocumentDto[] = files.map((f) => {
+  async uploadDocuments(
+    files: readonly File[],
+    options: UploadPoolOptions = {}
+  ): Promise<readonly StoredPdfDocumentDto[]> {
+    const created: StoredPdfDocumentDto[] = [];
+    for (let i = 0; i < files.length; i += 1) {
+      const f = files[i]!;
       const isKey = /gab(arito)?/i.test(f.name);
       const doc: StoredPdfDocumentDto = {
         id: `doc-${this.seq++}`,
@@ -334,8 +419,15 @@ export class InMemoryDocumentVaultGateway implements IDocumentVaultGateway {
         created_at: new Date().toISOString(),
       };
       this.docs.push(doc);
-      return doc;
-    });
+      created.push(doc);
+      options.onProgress?.({
+        completed: i + 1,
+        total: files.length,
+        failed: 0,
+        currentFile: f.name,
+        percent: Math.round(((i + 1) / files.length) * 100),
+      });
+    }
     return created;
   }
 

@@ -37,12 +37,24 @@ class ChromaVectorStoreAdapter(IVectorStorePort):
     ) -> None:
         if not ids:
             return
-        self._collection.upsert(
-            ids=ids,
-            embeddings=embeddings,
-            documents=documents,
-            metadatas=metadatas,
-        )
+        try:
+            self._collection.upsert(
+                ids=ids,
+                embeddings=embeddings,
+                documents=documents,
+                metadatas=metadatas,
+            )
+        except Exception as exc:
+            if "dimension" not in str(exc).lower():
+                raise
+            # Embedding model dimension changed (e.g. 128d hash -> 768d nomic-embed-text)
+            self.clear()
+            self._collection.upsert(
+                ids=ids,
+                embeddings=embeddings,
+                documents=documents,
+                metadatas=metadatas,
+            )
 
     def query_similar(self, query_embedding: list[float], top_k: int = 10) -> list[VectorHit]:
         total = self.count()

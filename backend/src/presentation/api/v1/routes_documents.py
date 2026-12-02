@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from src.domain import ExamAnswerPair, ExamCategorySection, StoredPdfDocument
 from src.presentation.dependencies import ServiceContainer, get_container
@@ -129,7 +130,7 @@ async def upload_documents(
         content = await f.read()
         loaded.append((f.filename or "documento.pdf", content))
     try:
-        docs = container.upload_documents.execute(loaded)
+        docs = await run_in_threadpool(container.upload_documents.execute, loaded)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return [StoredPdfDocumentOut.from_domain(d) for d in docs]
