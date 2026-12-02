@@ -2,9 +2,12 @@
 
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export default defineConfig({
+  cacheDir: path.join(os.tmpdir(), "llm-quiz-gen-vitest-cache"),
   plugins: [react()],
   test: {
     environment: "jsdom",

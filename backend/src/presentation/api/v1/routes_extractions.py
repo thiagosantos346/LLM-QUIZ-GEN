@@ -181,7 +181,7 @@ async def extract_batch(
 
 
 @router.get("/jobs/{job_id}", response_model=BatchJobStatusOut)
-def get_batch_job(
+async def get_batch_job(
     job_id: str,
     container: ServiceContainer = Depends(get_container),
 ) -> BatchJobStatusOut:
