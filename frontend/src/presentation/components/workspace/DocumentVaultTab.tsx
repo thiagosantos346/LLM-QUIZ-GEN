@@ -313,7 +313,8 @@ export function DocumentVaultTab({
     if (targets.length === 0) return;
     setBusy(true);
     setError(null);
-    const concurrency = Math.min(2, targets.length);
+    // Run 1 exam at a time so local Ollama GPU & Next.js dev proxy never contend or timeout
+    const concurrency = 1;
     let cursor = 0;
     let completed = 0;
     let failed = 0;

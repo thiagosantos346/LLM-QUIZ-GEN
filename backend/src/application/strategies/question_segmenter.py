@@ -252,6 +252,7 @@ class GenericExamParserStrategy(IExamParserStrategy):
         flush_q()
 
         questions: list[ExtractedQuestion] = []
+        seen_uid_counts: dict[str, int] = {}
         for idx, (num, q_lines, pg, col, y0, has_sp, legacy_assets) in enumerate(raw_questions):
             statement_text, alts, warning = self._split_statement_and_alternatives(
                 q_lines, metadata.board
@@ -282,7 +283,10 @@ class GenericExamParserStrategy(IExamParserStrategy):
             else:
                 resolved_assets = legacy_assets
 
-            uid = f"{exam_uid}-q{num}"
+            base_uid = f"{exam_uid}-q{num}"
+            occ = seen_uid_counts.get(base_uid, 0) + 1
+            seen_uid_counts[base_uid] = occ
+            uid = base_uid if occ == 1 else f"{base_uid}-s{occ}"
             entry = answer_key.get(num) if answer_key else None
             normalized_stmt = normalize_math_to_latex(statement_text)
             normalized_assoc = normalize_math_to_latex(assoc_text) if assoc_text else None

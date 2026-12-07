@@ -62,8 +62,9 @@ class IndexQuestionsForRagUseCase:
                 embedding_model=self._embeddings.model_name,
             )
 
-        ids = [q.uid for q in all_questions]
-        docs = [build_semantic_document(q) for q in all_questions]
+        unique_by_uid = list({q.uid: q for q in all_questions}.values())
+        ids = [q.uid for q in unique_by_uid]
+        docs = [build_semantic_document(q) for q in unique_by_uid]
         metadatas = [
             {
                 "board": q.metadata.board,
@@ -71,7 +72,7 @@ class IndexQuestionsForRagUseCase:
                 "status": q.status,
                 "exam_uid": q.exam_uid,
             }
-            for q in all_questions
+            for q in unique_by_uid
         ]
         vectors = self._embeddings.embed_texts(docs)
         self._vectors.upsert_documents(ids, vectors, docs, metadatas)
@@ -79,17 +80,18 @@ class IndexQuestionsForRagUseCase:
 
         indexed = self._vectors.count()
         return IndexSyncStatus(
-            total_questions=len(all_questions),
+            total_questions=len(unique_by_uid),
             indexed_vectors=indexed,
-            pending_count=max(0, len(all_questions) - indexed),
+            pending_count=max(0, len(unique_by_uid) - indexed),
             embedding_model=self._embeddings.model_name,
         )
 
     def index_subset(self, subset: Sequence[ExtractedQuestion]) -> IndexSyncStatus:
         """Incrementally embeds `subset` into Vector Store and refreshes fast in-memory BM25."""
-        if subset:
-            sub_ids = [q.uid for q in subset]
-            sub_docs = [build_semantic_document(q) for q in subset]
+        unique_subset = list({q.uid: q for q in subset}.values())
+        if unique_subset:
+            sub_ids = [q.uid for q in unique_subset]
+            sub_docs = [build_semantic_document(q) for q in unique_subset]
             sub_metas = [
                 {
                     "board": q.metadata.board,
@@ -97,7 +99,7 @@ class IndexQuestionsForRagUseCase:
                     "status": q.status,
                     "exam_uid": q.exam_uid,
                 }
-                for q in subset
+                for q in unique_subset
             ]
             vectors = self._embeddings.embed_texts(sub_docs)
             self._vectors.upsert_documents(sub_ids, vectors, sub_docs, sub_metas)
