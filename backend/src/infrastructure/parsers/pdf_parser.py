@@ -64,12 +64,19 @@ def _group_words_into_lines(
     if cur_line:
         grouped.append(cur_line)
 
+    col_min_x = min(w[0] for w in words)
     blocks: list[ParsedTextBlock] = []
     for grp in grouped:
         grp.sort(key=lambda item: item[0])
         text = " ".join(item[4] for item in grp).strip()
         if not text:
             continue
+        x0 = grp[0][0]
+        # Preserve horizontal indentation (e.g. Python/SQL/C code blocks) relative to column margin
+        indent_px = x0 - col_min_x
+        if indent_px >= 10.0:
+            indent_spaces = min(12, int(round(indent_px / 6.0)))
+            text = f"{' ' * indent_spaces}{text}"
         y0 = min(item[1] for item in grp)
         y1 = max(item[3] for item in grp)
         blocks.append(ParsedTextBlock(text=text, column=column, y0=y0, y1=y1))

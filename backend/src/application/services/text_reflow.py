@@ -141,12 +141,111 @@ def _reflow_prose_block(block: str) -> str:
     return "\n".join(out).strip()
 
 
+_CODE_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"#include\b|using\s+[A-Z]|namespace\s+\w+|package\s+[\w\.]+|import\s+[\w\.\{\*]"
+    r"|(?:public|private|protected|static|final|abstract|virtual|override)\s+"
+    r"|(?:class|interface|struct|enum|def|function|func|fn)\s+\w+"
+    r"|(?:int|char|void|float|double|boolean|bool|string|String|var|let|const)\s+\w+"
+    r"|(?:if|else\s+if|for|while|switch|catch)\s*\("
+    r"|(?:else|try|finally|do)\s*\{?$"
+    r"|return\b|break;|continue;"
+    r"|(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE|FROM|WHERE|GROUP\s+BY|ORDER\s+BY|HAVING|JOIN|INNER\s+JOIN|LEFT\s+JOIN)\b"
+    r"|(?:Console\.Write|System\.out|printf|scanf|gets|puts|print)\s*\("
+    r"|\{|\}|^\s*\}\s*else\b"
+    r"|</?[a-zA-Z][\w\-]*(?:\s+[^>]*)?>)"
+)
+_CODE_SEMICOLON_RE = re.compile(r"^[A-Za-z_][\w\.\(\)\[\]\"' ,:=\+\-\*/<>!&|]+;\s*$")
+_CODE_BRACE_ONLY_RE = re.compile(r"^\s*[\{\}]\s*;?\s*$")
+
+
+def _is_code_line(line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return False
+    if _CODE_LINE_RE.match(stripped):
+        return True
+    if _CODE_BRACE_ONLY_RE.match(stripped):
+        return True
+    return bool(
+        _CODE_SEMICOLON_RE.match(stripped) and not re.search(r"[àáâãéêíóôõúç]", stripped.lower())
+    )
+
+
+def _reindent_code_lines(lines: list[str]) -> list[str]:
+    """Preserves existing indentation or applies brace-based indentation if PDF flattened it."""
+    has_existing_indent = any(ln.startswith("  ") for ln in lines if ln.strip())
+    if has_existing_indent:
+        non_empty = [ln for ln in lines if ln.strip()]
+        min_indent = min(len(ln) - len(ln.lstrip(" ")) for ln in non_empty) if non_empty else 0
+        return [ln[min_indent:] if len(ln) >= min_indent else ln for ln in lines]
+
+    # Fallback: brace-based indentation for C/C#/Java/JS blocks flattened by PDF extraction
+    depth = 0
+    indented: list[str] = []
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            indented.append("")
+            continue
+        if s.startswith("}"):
+            depth = max(0, depth - 1)
+        indented.append(f"{'  ' * depth}{s}")
+        opens = s.count("{")
+        closes = s.count("}")
+        if s.startswith("}"):
+            closes -= 1
+        depth = max(0, depth + opens - closes)
+    return indented
+
+
+def wrap_code_blocks(text: str) -> str:
+    """Detects contiguous source-code runs (C/C#/Java/JS/Python/SQL) and fences them with ```."""
+    if not text or "```" in text:
+        return text
+
+    lines = text.splitlines()
+    out: list[str] = []
+    code_buf: list[str] = []
+
+    def flush_code() -> None:
+        nonlocal code_buf
+        if len(code_buf) >= 2:
+            formatted = _reindent_code_lines(code_buf)
+            out.append("```")
+            out.extend(formatted)
+            out.append("```")
+        else:
+            out.extend(code_buf)
+        code_buf = []
+
+    for ln in lines:
+        if _is_code_line(ln):
+            code_buf.append(ln)
+        elif code_buf and not ln.strip():
+            # Keep single blank line inside code if followed by more code
+            code_buf.append("")
+        else:
+            if code_buf:
+                # Trim trailing blank lines from code buffer
+                while code_buf and not code_buf[-1].strip():
+                    code_buf.pop()
+                flush_code()
+            out.append(ln)
+    if code_buf:
+        while code_buf and not code_buf[-1].strip():
+            code_buf.pop()
+        flush_code()
+    return "\n".join(out)
+
+
 def reflow_pdf_prose(text: str) -> str:
     """Rebuilds coherent prose paragraphs while preserving fenced code blocks intact."""
     if not text:
         return text
 
-    parts = re.split(r"(```[\s\S]*?```)", text)
+    with_code = wrap_code_blocks(text)
+    parts = re.split(r"(```[\s\S]*?```)", with_code)
     rebuilt: list[str] = []
     for idx, part in enumerate(parts):
         if idx % 2 == 1:
