@@ -399,6 +399,8 @@ function Notebook({ title }: { title: string }) {
                 notices={notices.data ?? []}
                 onExtracted={() => refreshBank()}
                 onNotify={showToast}
+                onRequestClearBank={() => setClearOpen(true)}
+                refreshKey={bankRevision}
               />
             )}
             {tab === "explorer" && (

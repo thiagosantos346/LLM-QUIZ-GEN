@@ -203,6 +203,14 @@ def build_container(
         profile_resolver=lambda: role_router.resolve_profile(PipelineRole.GENERATION),
     )
 
+    def _clear_vault_and_jobs() -> None:
+        job_manager.clear()
+        docs_repo.clear_all()
+        if resolved_documents.exists() and resolved_documents.is_dir():
+            for entry in resolved_documents.iterdir():
+                if entry.is_file() and entry.name != ".gitkeep":
+                    entry.unlink(missing_ok=True)
+
     return ServiceContainer(
         db_path=resolved_db,
         assets_dir=resolved_assets,
@@ -240,7 +248,7 @@ def build_container(
             vector_store=vector_store,
             lexical_search=lexical_search,
             assets_dir=resolved_assets,
-            on_cleared=job_manager.clear,
+            on_cleared=_clear_vault_and_jobs,
         ),
         notices_repo=notices_repo,
         attempts_repo=attempts_repo,

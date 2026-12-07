@@ -126,6 +126,15 @@ class SqliteDocumentVaultRepository(IDocumentVaultRepository):
             cur = conn.execute("DELETE FROM exam_answer_pairs WHERE id = ?", (pair_id,))
         return cur.rowcount > 0
 
+    def clear_all(self) -> int:
+        with self._connect() as conn:
+            doc_count = int(
+                conn.execute("SELECT COUNT(*) FROM stored_pdf_documents").fetchone()[0]
+            )
+            conn.execute("DELETE FROM exam_answer_pairs")
+            conn.execute("DELETE FROM stored_pdf_documents")
+        return doc_count
+
     def _row_to_doc(self, row: sqlite3.Row) -> StoredPdfDocument:
         return StoredPdfDocument(
             id=str(row["id"]),

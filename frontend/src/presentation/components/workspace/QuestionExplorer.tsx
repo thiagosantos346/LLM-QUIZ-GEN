@@ -162,9 +162,19 @@ export function QuestionExplorer({ matches, loading, ...p }: QuestionExplorerPro
   }
   if (matches.length === 0) {
     return (
-      <p className="rounded-2xl bg-white p-6 text-sm text-slate-500 ring-1 ring-slate-200">
-        Nenhuma questão corresponde aos filtros e tópicos selecionados.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-6 text-sm text-slate-500 ring-1 ring-slate-200">
+        <p>Nenhuma questão corresponde aos filtros e tópicos selecionados.</p>
+        {p.onRequestClearBank && (
+          <button
+            type="button"
+            onClick={p.onRequestClearBank}
+            className="flex items-center gap-1 rounded-full border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+          >
+            <MaterialIcon name="delete_sweep" className="text-base" />
+            Limpar Banco de Questões
+          </button>
+        )}
+      </div>
     );
   }
 

@@ -262,7 +262,7 @@ export function SourcesPanel(p: SourcesPanelProps) {
         <SyllabusTree nodes={p.tree} selected={p.selectedTopicIds} onChange={p.onTopicsChange} />
       </div>
 
-      {(p.totalQuestions ?? 0) > 0 && p.onRequestClearBank && (
+      {p.onRequestClearBank && (
         <div className="border-t border-slate-100 pt-4">
           <button
             type="button"

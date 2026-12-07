@@ -20,9 +20,17 @@ export interface DocumentVaultTabProps {
   readonly notices: readonly PublicNotice[];
   readonly onExtracted: (count: number) => void;
   readonly onNotify?: (kind: "success" | "error", message: string) => void;
+  readonly onRequestClearBank?: () => void;
+  readonly refreshKey?: number;
 }
 
-export function DocumentVaultTab({ notices, onExtracted, onNotify }: DocumentVaultTabProps) {
+export function DocumentVaultTab({
+  notices,
+  onExtracted,
+  onNotify,
+  onRequestClearBank,
+  refreshKey = 0,
+}: DocumentVaultTabProps) {
   const { vault } = useServices();
   const [subTab, setSubTab] = useState<VaultSubTab>("pairs");
   const [data, setData] = useState<DocumentVaultListDto>({
@@ -58,7 +66,7 @@ export function DocumentVaultTab({ notices, onExtracted, onNotify }: DocumentVau
     return () => {
       cancelled = true;
     };
-  }, [vault]);
+  }, [vault, refreshKey]);
 
   const handleUpload = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -259,6 +267,17 @@ export function DocumentVaultTab({ notices, onExtracted, onNotify }: DocumentVau
             <MaterialIcon name="auto_fix_high" className="text-base" />
             Auto-Parear com IA
           </button>
+          {onRequestClearBank && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onRequestClearBank}
+              className="flex items-center gap-1.5 rounded-full border border-red-200 bg-white px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+            >
+              <MaterialIcon name="delete_sweep" className="text-base" />
+              Limpar Banco e Cofre
+            </button>
+          )}
         </div>
       </div>
 
