@@ -296,9 +296,9 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             repeated_lines = {ln for ln, cnt in line_pages.items() if cnt >= 3}
 
             for page_idx, page in enumerate(doc, start=1):
-                blocks = self._extract_clean_blocks(page, repeated_lines)
+                blocks = self._extract_clean_blocks(page, repeated_lines, page_idx=page_idx)
                 text = "\n".join(b.text for b in blocks)
-                if self._is_cover_page(page_idx, text):
+                if self._is_non_question_page(page_idx, text):
                     blocks = []
                     text = ""
                     assets: list[AssetReference] = []
@@ -326,7 +326,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         return pages
 
     def _extract_clean_blocks(
-        self, page: Any, repeated_lines: set[str]
+        self, page: Any, repeated_lines: set[str], page_idx: int = 0
     ) -> list[ParsedTextBlock]:
         pw = float(page.rect.width)
         ph = float(page.rect.height)
@@ -358,20 +358,11 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         if not clean_words and not preserved_top:
             return []
 
-        crossing = [w for w in clean_words if w[0] < (mid_x - 6.0) and w[2] > (mid_x + 6.0)]
-        left_w = [w for w in clean_words if w[2] <= (mid_x + 6.0)]
-        right_w = [w for w in clean_words if w[0] >= (mid_x - 6.0)]
-
-        # Treat as 2-column whenever both halves have real content and <20% of words cross center
-        if (
-            len(left_w) >= 5
-            and len(right_w) >= 5
-            and len(crossing) <= max(2, int(len(clean_words) * 0.20))
-        ):
-            crossing_ys = {round(w[1] / 4.0) for w in crossing}
-            full_w = [w for w in clean_words if round(w[1] / 4.0) in crossing_ys]
-            col_left = [w for w in left_w if round(w[1] / 4.0) not in crossing_ys]
-            col_right = [w for w in right_w if round(w[1] / 4.0) not in crossing_ys]
+        # True 2-column detection via vertical gutter measurement (>= 12pt gap across mid_x)
+        is_two_col, full_w, col_left, col_right = self._split_two_columns_by_gutter(
+            clean_words, mid_x
+        )
+        if is_two_col:
             raw_lines = (
                 preserved_top
                 + _group_words_into_lines(full_w, column=0)
@@ -384,6 +375,13 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         filtered: list[ParsedTextBlock] = []
         for blk in raw_lines:
             if _is_watermark_line(blk.text, repeated_lines):
+                continue
+            # Drop standalone page numbers near the top or bottom margin (e.g. "3" on page 3)
+            if (
+                page_idx > 0
+                and blk.text.strip() == str(page_idx)
+                and (blk.y0 < ph * 0.14 or blk.y1 > ph * 0.86)
+            ):
                 continue
             # Split inline alternatives on the same line (e.g. "(A) 10 (B) 20")
             parts = _INLINE_ALT_SPLIT_RE.split(blk.text)
@@ -403,27 +401,108 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 )
         return filtered
 
-    def _is_cover_page(self, page_idx: int, text: str) -> bool:
-        if page_idx != 1:
-            return False
-        has_question = any(_QUESTION_START_RE.match(ln.strip()) for ln in text.splitlines())
-        if has_question:
+    def _split_two_columns_by_gutter(
+        self,
+        words: list[tuple[float, float, float, float, str]],
+        mid_x: float,
+    ) -> tuple[
+        bool,
+        list[tuple[float, float, float, float, str]],
+        list[tuple[float, float, float, float, str]],
+        list[tuple[float, float, float, float, str]],
+    ]:
+        """Detects true 2-column pages by verifying a real >=12pt vertical gutter across mid_x."""
+        if len(words) < 20:
+            return False, [], [], []
+
+        sorted_w = sorted(words, key=lambda w: (round(w[1] / 3.0) * 3.0, w[0]))
+        y_lines: list[list[tuple[float, float, float, float, str]]] = []
+        cur = [sorted_w[0]]
+        cur_y = sorted_w[0][1]
+        for w in sorted_w[1:]:
+            if abs(w[1] - cur_y) <= 3.0:
+                cur.append(w)
+            else:
+                y_lines.append(cur)
+                cur = [w]
+                cur_y = w[1]
+        y_lines.append(cur)
+
+        spanning_lines = 0
+        gutter_lines = 0
+        first_gutter_y: float | None = None
+        for ln in y_lines:
+            straddling = [w for w in ln if w[0] < mid_x - 2.0 and w[2] > mid_x + 2.0]
+            left = [w for w in ln if w[2] <= mid_x + 2.0]
+            right = [w for w in ln if w[0] >= mid_x - 2.0]
+            if straddling:
+                spanning_lines += 1
+            elif left and right:
+                spanning_lines += 1
+                max_left = max(w[2] for w in left)
+                min_right = min(w[0] for w in right)
+                if (min_right - max_left) >= 12.0:
+                    gutter_lines += 1
+                    if first_gutter_y is None:
+                        first_gutter_y = min(w[1] for w in ln)
+
+        if spanning_lines < 3 or (gutter_lines / spanning_lines) < 0.70:
+            return False, [], [], []
+
+        full_w: list[tuple[float, float, float, float, str]] = []
+        col_left: list[tuple[float, float, float, float, str]] = []
+        col_right: list[tuple[float, float, float, float, str]] = []
+        for ln in y_lines:
+            ln_y = min(w[1] for w in ln)
+            straddling = [w for w in ln if w[0] < mid_x - 2.0 and w[2] > mid_x + 2.0]
+            if straddling and first_gutter_y is not None and ln_y < first_gutter_y:
+                full_w.extend(ln)
+            else:
+                for w in ln:
+                    if (w[0] + w[2]) / 2.0 < mid_x:
+                        col_left.append(w)
+                    else:
+                        col_right.append(w)
+        return True, full_w, col_left, col_right
+
+    def _is_non_question_page(self, page_idx: int, text: str) -> bool:
+        """Detects cover pages, instruction sheets (pages 1-3), and blank essay draft sheets."""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if not lines:
             return False
         low = text.lower()
-        return any(
-            marker in low
-            for marker in (
-                "instruções",
-                "instrucoes",
-                "sua prova",
-                "não abra",
-                "nao abra",
-                "folha de respostas",
-                "caderno de questões",
-                "caderno de questoes",
-                "tipo 1",
-            )
-        )
+
+        # Blank ruled essay/draft sheets (e.g. >45% lines are dashes/underscores)
+        ruled_lines = sum(1 for ln in lines if re.match(r"^(?:\d{1,2}\s*)?[-–_]{8,}$", ln))
+        if len(lines) >= 4 and (ruled_lines / len(lines)) >= 0.45:
+            return True
+
+        # Cover / instructions pages (pages 1..3) without actual alternatives or QUESTÃO headers
+        if page_idx <= 3:
+            has_alts = bool(re.search(r"(?m)^\s*(?:\([A-E]\)|[A-E]\))\s+\S", text))
+            has_q_word = bool(re.search(r"(?i)\bquest[ãa]o\s+\d{1,3}\b", text))
+            if not has_alts and not has_q_word and any(
+                marker in low
+                for marker in (
+                    "instruções gerais",
+                    "instrucoes gerais",
+                    "instruções",
+                    "instrucoes",
+                    "sua prova",
+                    "não abra",
+                    "nao abra",
+                    "folha de respostas oficial",
+                    "folhas de respostas oficiais",
+                    "por motivo de segurança",
+                    "caderno de questões",
+                    "caderno de questoes",
+                    "verso desta capa",
+                    "tipo 1 – branca",
+                    "tipo 1 - branca",
+                )
+            ):
+                return True
+        return False
 
     def _column_for_rect(self, rect: Any, page_width: float) -> int:
         w = float(rect.width)

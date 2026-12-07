@@ -53,9 +53,11 @@ _STRUCTURAL_START_RE = re.compile(
     r")"
 )
 
+_NUMERIC_TABLE_ROW_RE = re.compile(r"(?:\b\d+(?:[.,]\d+)?\b\s+){3,}\b\d+(?:[.,]\d+)?\b")
 _ISOLATED_MARGIN_NUM_RE = re.compile(r"^\s*\d{1,2}\s*$")
 _TERMINAL_PUNCT_RE = re.compile(r"[\.\?\!\:\;\"”\)\]]$")
 _HYPHEN_END_RE = re.compile(r"([A-Za-zÀ-ÿ]+)-$")
+_INLINE_BROKEN_HYPHEN_RE = re.compile(r"\b([A-Za-zÀ-ÿ]{2,})-\s+([a-zà-ÿ]{2,}|CETO\b)")
 _LEADING_LOWER_RE = re.compile(r"^[a-zà-ÿ,;:\)\]]")
 
 _SECTION_LEAK_RE = re.compile(
@@ -115,6 +117,11 @@ def _reflow_prose_block(block: str) -> str:
             continue
 
         prev = out[-1]
+        # Keep numeric table rows on separate lines (never flatten actuarial/data tables)
+        if _NUMERIC_TABLE_ROW_RE.search(ln) or _NUMERIC_TABLE_ROW_RE.search(prev):
+            out.append(ln)
+            continue
+
         # Keep structural breaks intact (Roman numerals, numbered premises, bullets, tables, math)
         if _STRUCTURAL_START_RE.match(ln) or _STRUCTURAL_START_RE.match(prev) and (
             _TERMINAL_PUNCT_RE.search(prev)
@@ -138,7 +145,19 @@ def _reflow_prose_block(block: str) -> str:
         else:
             out[-1] = f"{prev} {ln}"
 
-    return "\n".join(out).strip()
+    joined = "\n".join(out).strip()
+
+    def _fix_inline_hyphen(m: re.Match[str]) -> str:
+        left, right = m.group(1), m.group(2)
+        if left.lower() in _KEEP_HYPHEN_PREFIXES and right.upper() != "CETO":
+            return f"{left}-{right}"
+        # Keep enclitic pronouns (e.g. "perde-se", "torna-se", "apresenta-se")
+        enclitics = {"se", "lo", "la", "los", "las", "me", "te", "nos", "vos", "lhe", "lhes"}
+        if right.lower() in enclitics:
+            return f"{left}-{right}"
+        return f"{left}{right}"
+
+    return _INLINE_BROKEN_HYPHEN_RE.sub(_fix_inline_hyphen, joined)
 
 
 _CODE_LINE_RE = re.compile(
@@ -155,7 +174,9 @@ _CODE_LINE_RE = re.compile(
     r"|\{|\}|^\s*\}\s*else\b"
     r"|</?[a-zA-Z][\w\-]*(?:\s+[^>]*)?>)"
 )
-_CODE_SEMICOLON_RE = re.compile(r"^[A-Za-z_][\w\.\(\)\[\]\"' ,:=\+\-\*/<>!&|]+;\s*$")
+_CODE_SEMICOLON_RE = re.compile(
+    r"^[A-Za-z_][\w\.\[\]]*\s*(?:=|\(|\+\+|--|\+=|-=).*;\s*$"
+)
 _CODE_BRACE_ONLY_RE = re.compile(r"^\s*[\{\}]\s*;?\s*$")
 
 
@@ -219,9 +240,15 @@ def wrap_code_blocks(text: str) -> str:
             out.extend(code_buf)
         code_buf = []
 
+    brace_depth = 0
+    open_quote = False
     for ln in lines:
-        if _is_code_line(ln):
+        in_open_block = bool(code_buf) and (brace_depth > 0 or open_quote)
+        if _is_code_line(ln) or (in_open_block and ln.strip()):
             code_buf.append(ln)
+            brace_depth = max(0, brace_depth + ln.count("{") - ln.count("}"))
+            if ln.count('"') % 2 == 1:
+                open_quote = not open_quote
         elif code_buf and not ln.strip():
             # Keep single blank line inside code if followed by more code
             code_buf.append("")
@@ -231,6 +258,8 @@ def wrap_code_blocks(text: str) -> str:
                 while code_buf and not code_buf[-1].strip():
                     code_buf.pop()
                 flush_code()
+                brace_depth = 0
+                open_quote = False
             out.append(ln)
     if code_buf:
         while code_buf and not code_buf[-1].strip():

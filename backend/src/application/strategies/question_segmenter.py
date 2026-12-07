@@ -260,6 +260,10 @@ class GenericExamParserStrategy(IExamParserStrategy):
             )
             if not statement_text:
                 continue
+            # Discard fake questions made of blank ruled essay lines ("----") or tiny noise
+            alnum_chars = sum(1 for ch in statement_text if ch.isalnum())
+            if alnum_chars < 10:
+                continue
 
             assoc_matches = [
                 b for b in associated_blocks if b.start_number <= num <= b.end_number
@@ -403,9 +407,13 @@ class GenericExamParserStrategy(IExamParserStrategy):
         is_cebraspe = (
             "cebraspe" in low_board
             or "cespe" in low_board
-            or ("certo" in low_body and "errado" in low_body)
             or "julgue o item" in low_body
             or "julgue os itens" in low_body
+            or (
+                low_board in ("", "desconhecida")
+                and ("certo" in low_body and "errado" in low_body)
+                and len(body) < 600
+            )
         )
         if is_cebraspe:
             return body, AlternativeMap.from_mapping({"A": "Certo", "B": "Errado"}), None
