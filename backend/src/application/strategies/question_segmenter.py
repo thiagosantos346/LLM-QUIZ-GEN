@@ -331,7 +331,8 @@ class GenericExamParserStrategy(IExamParserStrategy):
         for page in pages:
             if page.blocks:
                 for blk in page.blocks:
-                    for ln in blk.text.splitlines():
+                    split_lines = blk.text.splitlines() if blk.text else [""]
+                    for ln in split_lines:
                         out.append(
                             _PositionedLine(
                                 text=ln,
@@ -389,7 +390,16 @@ class GenericExamParserStrategy(IExamParserStrategy):
     def _split_statement_and_alternatives(
         self, lines: list[str], board: str
     ) -> tuple[str, AlternativeMap, str | None]:
-        body = "\n".join(line.strip() for line in lines if line.strip()).strip()
+        # Preserve blank lines (paragraph/stanza breaks) while collapsing consecutive blanks
+        cleaned_lines: list[str] = []
+        for raw in lines:
+            s = raw.strip()
+            if not s:
+                if cleaned_lines and cleaned_lines[-1] != "":
+                    cleaned_lines.append("")
+            else:
+                cleaned_lines.append(s)
+        body = "\n".join(cleaned_lines).strip()
         if not body:
             return "", AlternativeMap(items=()), "alternativas_incompletas"
 

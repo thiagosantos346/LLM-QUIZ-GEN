@@ -6,7 +6,11 @@ import { Fragment, useMemo } from "react";
 import katex from "katex";
 import { LatexContent } from "@/domain";
 
-const LIST_ITEM_RE = /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[\.\-–\)]|\d{1,2}\s*[\.\)]|[•●▪◦\-\*–])\s+(.+)$/;
+const LIST_ITEM_RE =
+  /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[\.\-–\)]|(?:i|ii|iii|iv|v|vi)\)|\d{1,2}\s*[\.\)]|\(\s*\)|[•●▪◦\-\*–])\s+(.+)$/;
+const CITATION_RE =
+  /^(?:Fonte:\s*|https?:\/\/|[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{3,},\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-zà-ÿ]+)/;
+const KEY_VALUE_RE = /^[A-ZÀ-Ý][A-Za-zÀ-ÿ\s]{1,28}:\s+\S+/;
 
 export function Formula({ tex, block = false }: { tex: string; block?: boolean }) {
   const html = useMemo(
@@ -132,6 +136,54 @@ function TextBlocks({ chunk }: { chunk: string }) {
           .filter(Boolean);
         if (lines.length >= 2 && lines.every((l) => l.startsWith("|"))) {
           return <Table key={bIdx} lines={lines} />;
+        }
+
+        // Bibliographic reference / source URL -> smaller font, right-aligned
+        if (lines.length <= 2 && CITATION_RE.test(lines[0]!)) {
+          return (
+            <p key={bIdx} className="text-right text-xs text-slate-500">
+              <Inline text={lines.join(" ")} />
+            </p>
+          );
+        }
+
+        // Centered bold title (e.g. "**Acrobata da Dor**", "**Perfil do Acadêmico**")
+        if (lines.length === 1 && lines[0]!.startsWith("**") && lines[0]!.endsWith("**") && lines[0]!.length <= 80) {
+          return (
+            <p key={bIdx} className="pt-1 text-center font-bold text-slate-900">
+              <Inline text={lines[0]!} />
+            </p>
+          );
+        }
+
+        // Poem stanza (>=3 short lines) -> keep verse line breaks and subtle left indent
+        if (
+          lines.length >= 3 &&
+          lines.every((l) => !LIST_ITEM_RE.test(l) && l.length <= 56) &&
+          lines.reduce((acc, l) => acc + l.length, 0) / lines.length <= 46
+        ) {
+          return (
+            <div key={bIdx} className="whitespace-pre-line pl-6 italic text-slate-700">
+              {lines.map((ln, lIdx) => (
+                <div key={lIdx}>
+                  <Inline text={ln} />
+                </div>
+              ))}
+            </div>
+          );
+        }
+
+        // Key-value profile block (e.g. "Cadeira: 35\nPosição: Atual")
+        if (lines.length >= 2 && lines.filter((l) => KEY_VALUE_RE.test(l)).length >= 2) {
+          return (
+            <div key={bIdx} className="space-y-0.5 text-sm">
+              {lines.map((ln, lIdx) => (
+                <p key={lIdx}>
+                  <Inline text={ln} />
+                </p>
+              ))}
+            </div>
+          );
         }
 
         // Render structured sub-blocks (prose lines vs Roman/numbered/bullet list items)

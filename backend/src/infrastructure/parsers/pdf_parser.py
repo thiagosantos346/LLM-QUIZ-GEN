@@ -270,8 +270,13 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             for page in doc:
                 if total_pages >= 2:
                     for xref in {int(img[0]) for img in page.get_images(full=True)}:
+                        # Only count xrefs actually drawn on this page (shared PDF resource dicts
+                        # list images on every page with empty rects=[]).
+                        rects = list(page.get_image_rects(xref))
+                        if not rects:
+                            continue
                         xref_pages[xref] += 1
-                        for rect in page.get_image_rects(xref):
+                        for rect in rects:
                             sig = (
                                 round(float(rect.x0)),
                                 round(float(rect.y0)),
@@ -296,7 +301,12 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             repeated_lines = {ln for ln, cnt in line_pages.items() if cnt >= 3}
 
             for page_idx, page in enumerate(doc, start=1):
-                blocks = self._extract_clean_blocks(page, repeated_lines, page_idx=page_idx)
+                table_blocks, table_rects = self._extract_tables(page)
+                blocks = self._extract_clean_blocks(
+                    page, repeated_lines, page_idx=page_idx, exclude_rects=table_rects
+                )
+                if table_blocks:
+                    blocks = self._merge_blocks_with_tables(blocks, table_blocks)
                 text = "\n".join(b.text for b in blocks)
                 if self._is_non_question_page(page_idx, text):
                     blocks = []
@@ -312,6 +322,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                         xref_pages,
                         geom_pages,
                         total_pages,
+                        exclude_rects=table_rects,
                     )
                 pages.append(
                     ParsedPage(
@@ -325,14 +336,118 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             doc.close()
         return pages
 
+    def _extract_tables(self, page: Any) -> tuple[list[ParsedTextBlock], list[Any]]:
+        """Extracts real multi-column PDF tables into Markdown pipe tables via PyMuPDF."""
+        pw = float(page.rect.width)
+        ph = float(page.rect.height)
+        top_cut = min(50.0, ph * 0.065)
+        bot_cut = max(ph - 50.0, ph * 0.935)
+        table_blocks: list[ParsedTextBlock] = []
+        table_rects: list[Any] = []
+        try:
+            finder = page.find_tables()
+            tables = list(getattr(finder, "tables", ()) or ())
+        except Exception:
+            return [], []
+
+        for tbl in tables:
+            bbox = pymupdf.Rect(tbl.bbox)  # type: ignore[no-untyped-call]
+            if float(bbox.y1) <= top_cut or float(bbox.y0) >= bot_cut:
+                continue
+            rows = tbl.extract() or []
+            cleaned_rows: list[list[str]] = []
+            for row in rows:
+                cells = [" ".join(str(c or "").split()).strip() for c in row]
+                if any(cells):
+                    cleaned_rows.append(cells)
+            if len(cleaned_rows) < 2 or len(cleaned_rows[0]) < 2:
+                continue
+            col_count = max(len(r) for r in cleaned_rows)
+            if col_count > 6:
+                continue
+            md_lines: list[str] = []
+            for r_idx, cells in enumerate(cleaned_rows):
+                padded = cells + [""] * (col_count - len(cells))
+                safe = [c.replace("|", "/") for c in padded]
+                md_lines.append("| " + " | ".join(safe) + " |")
+                if r_idx == 0:
+                    md_lines.append("| " + " | ".join(["---"] * col_count) + " |")
+            col = self._column_for_rect(bbox, pw)
+            table_blocks.append(
+                ParsedTextBlock(
+                    text="\n" + "\n".join(md_lines) + "\n",
+                    column=col,
+                    y0=float(bbox.y0),
+                    y1=float(bbox.y1),
+                )
+            )
+            table_rects.append(bbox)
+        return table_blocks, table_rects
+
+    def _merge_blocks_with_tables(
+        self, blocks: list[ParsedTextBlock], table_blocks: list[ParsedTextBlock]
+    ) -> list[ParsedTextBlock]:
+        merged = list(blocks) + list(table_blocks)
+        merged.sort(key=lambda b: (b.column, b.y0))
+        return merged
+
+    def _collect_line_styles(self, page: Any) -> tuple[float, dict[int, tuple[bool, bool]]]:
+        """Returns (median_body_size, {rounded_y: (is_all_bold, is_small_citation)})."""
+        sizes: list[float] = []
+        raw_styles: list[tuple[int, bool, float]] = []
+        try:
+            d = page.get_text("dict")
+        except Exception:
+            return 9.0, {}
+        for blk in d.get("blocks", ()):
+            if blk.get("type") != 0:
+                continue
+            for ln in blk.get("lines", ()):
+                spans = [s for s in ln.get("spans", ()) if str(s.get("text", "")).strip()]
+                if not spans:
+                    continue
+                sz = float(spans[0].get("size", 9.0))
+                if 6.0 <= sz <= 14.0:
+                    sizes.append(sz)
+                all_bold = all(bool(int(s.get("flags", 0)) & 16) for s in spans)
+                y_key = round(float(ln["bbox"][1]) / 3.0)
+                raw_styles.append((y_key, all_bold, sz))
+        if not sizes:
+            return 9.0, {}
+        sizes.sort()
+        body_sz = sizes[len(sizes) // 2]
+        style_map: dict[int, tuple[bool, bool]] = {}
+        for y_key, all_bold, sz in raw_styles:
+            is_small = sz <= (body_sz - 1.2)
+            prev = style_map.get(y_key)
+            if prev is None:
+                style_map[y_key] = (all_bold, is_small)
+            else:
+                style_map[y_key] = (prev[0] and all_bold, prev[1] or is_small)
+        return body_sz, style_map
+
     def _extract_clean_blocks(
-        self, page: Any, repeated_lines: set[str], page_idx: int = 0
+        self,
+        page: Any,
+        repeated_lines: set[str],
+        page_idx: int = 0,
+        exclude_rects: list[Any] | None = None,
     ) -> list[ParsedTextBlock]:
         pw = float(page.rect.width)
         ph = float(page.rect.height)
         mid_x = pw / 2.0
         top_cut = min(50.0, ph * 0.065)
         bot_cut = max(ph - 50.0, ph * 0.935)
+        ex_rects = exclude_rects or []
+
+        def _inside_excluded(x0: float, y0: float, x1: float, y1: float) -> bool:
+            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            for r in ex_rects:
+                in_x = float(r.x0) - 2.0 <= cx <= float(r.x1) + 2.0
+                in_y = float(r.y0) - 2.0 <= cy <= float(r.y1) + 2.0
+                if in_x and in_y:
+                    return True
+            return False
 
         raw_words = page.get_text("words") or []
         clean_words: list[tuple[float, float, float, float, str]] = []
@@ -341,6 +456,8 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             x0, y0, x1, y1, word = float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4])
             low = word.lower()
             if "pcimarkpci" in low or "www.pciconcursos" in low:
+                continue
+            if _inside_excluded(x0, y0, x1, y1):
                 continue
             if y1 <= top_cut:
                 top_margin_words.append((x0, y0, x1, y1, word))
@@ -372,17 +489,50 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         else:
             raw_lines = preserved_top + _group_words_into_lines(clean_words, column=0)
 
+        _, style_map = self._collect_line_styles(page)
+
+        # Compute median line spacing per column to preserve real PDF paragraph & stanza breaks
+        dys = [
+            raw_lines[i].y0 - raw_lines[i - 1].y0
+            for i in range(1, len(raw_lines))
+            if raw_lines[i].column == raw_lines[i - 1].column
+            and 6.0 <= (raw_lines[i].y0 - raw_lines[i - 1].y0) <= 22.0
+        ]
+        med_dy = sorted(dys)[len(dys) // 2] if dys else 11.0
+        para_gap_threshold = max(med_dy * 1.18, med_dy + 1.8)
+
         filtered: list[ParsedTextBlock] = []
+        prev_blk: ParsedTextBlock | None = None
         for blk in raw_lines:
             if _is_watermark_line(blk.text, repeated_lines):
                 continue
-            # Drop standalone page numbers near the top or bottom margin (e.g. "3" on page 3)
+            y_key = round(blk.y0 / 3.0)
+            is_bold, is_small = (
+                style_map.get(y_key)
+                or style_map.get(y_key - 1)
+                or style_map.get(y_key + 1)
+                or (False, False)
+            )
+            # Drop standalone non-bold page numbers near top/bottom margin
+            # (never drop bold question headers like Q4 on page 4)
             if (
                 page_idx > 0
+                and not is_bold
                 and blk.text.strip() == str(page_idx)
-                and (blk.y0 < ph * 0.14 or blk.y1 > ph * 0.86)
+                and (blk.y0 < ph * 0.12 or blk.y1 > ph * 0.88)
             ):
                 continue
+
+            # Preserve real paragraph / stanza breaks detected from vertical PDF line spacing
+            if (
+                prev_blk is not None
+                and prev_blk.column == blk.column
+                and (blk.y0 - prev_blk.y0) >= para_gap_threshold
+            ):
+                filtered.append(
+                    ParsedTextBlock(text="", column=blk.column, y0=prev_blk.y1, y1=blk.y0)
+                )
+
             # Split inline alternatives on the same line (e.g. "(A) 10 (B) 20")
             parts = _INLINE_ALT_SPLIT_RE.split(blk.text)
             for part in parts:
@@ -391,6 +541,24 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                     continue
                 if _is_watermark_line(p_str, repeated_lines):
                     continue
+                # Preserve bold titles (e.g. "Acrobata da Dor", "Perfil do Acadêmico")
+                if (
+                    is_bold
+                    and not is_small
+                    and 4 <= len(p_str) <= 75
+                    and not p_str.isdigit()
+                    and not _QUESTION_START_RE.match(p_str)
+                    and not re.match(r"^\(?[A-E]\)?[\.\)]", p_str)
+                ):
+                    p_str = f"**{p_str}**"
+                # Keep small-font bibliographic references / URLs visually separated
+                if is_small and filtered and filtered[-1].text != "":
+                    prev_y_key = round(prev_blk.y0 / 3.0) if prev_blk else -1
+                    prev_small = style_map.get(prev_y_key, (False, False))[1]
+                    if not prev_small:
+                        filtered.append(
+                            ParsedTextBlock(text="", column=blk.column, y0=blk.y0, y1=blk.y0)
+                        )
                 filtered.append(
                     ParsedTextBlock(
                         text=p_str,
@@ -399,6 +567,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                         y1=blk.y1,
                     )
                 )
+            prev_blk = blk
         return filtered
 
     def _split_two_columns_by_gutter(
@@ -521,6 +690,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         xref_pages: Counter[int],
         geom_pages: Counter[tuple[int, int, int, int]],
         total_pages: int,
+        exclude_rects: list[Any] | None = None,
     ) -> list[AssetReference]:
         refs: list[AssetReference] = []
         seen_xrefs: set[int] = set()
@@ -528,45 +698,47 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         pw = float(page.rect.width)
         ph = float(page.rect.height)
         page_area = max(1.0, pw * ph)
+        ex_rects = exclude_rects or []
 
         for img_info in page.get_images(full=True):
             xref = int(img_info[0])
             if xref in seen_xrefs:
                 continue
             seen_xrefs.add(xref)
+
+            rects = list(page.get_image_rects(xref))
+            # Skip images merely referenced in shared PDF resources but not drawn on this page
+            if not rects:
+                continue
             if total_pages >= 2 and xref_pages.get(xref, 0) >= 2:
                 continue
 
-            rects = list(page.get_image_rects(xref))
-            rect = rects[0] if rects else None
-            if rect is not None:
-                rw, rh = float(rect.width), float(rect.height)
-                # Discard header/footer logos and full-page scans/watermarks
-                if float(rect.y1) <= ph * 0.09 or float(rect.y0) >= ph * 0.91:
-                    continue
-                if (rw * rh) / page_area > 0.65:
-                    continue
-                if rw > pw * 0.88 and rh > ph * 0.78:
-                    continue
-                sig = (
-                    round(float(rect.x0)),
-                    round(float(rect.y0)),
-                    round(rw),
-                    round(rh),
-                )
-                if total_pages >= 2 and geom_pages.get(sig, 0) >= 2:
-                    continue
-                if not _aspect_ok(rw, rh):
-                    continue
-                clip_text = str(page.get_text("text", clip=rect) or "")
-                if "rascunho" in clip_text.lower():
-                    continue
+            rect = rects[0]
+            rw, rh = float(rect.width), float(rect.height)
+            # Discard header/footer logos and full-page scans/watermarks
+            if float(rect.y1) <= ph * 0.09 or float(rect.y0) >= ph * 0.91:
+                continue
+            if (rw * rh) / page_area > 0.65:
+                continue
+            if rw > pw * 0.88 and rh > ph * 0.78:
+                continue
+            sig = (
+                round(float(rect.x0)),
+                round(float(rect.y0)),
+                round(rw),
+                round(rh),
+            )
+            if total_pages >= 2 and geom_pages.get(sig, 0) >= 2:
+                continue
+            if not _aspect_ok(rw, rh):
+                continue
+            clip_text = str(page.get_text("text", clip=rect) or "")
+            if "rascunho" in clip_text.lower():
+                continue
 
             pix: Any = pymupdf.Pixmap(doc, xref)  # type: ignore[no-untyped-call]
             try:
                 if pix.width < 28 or pix.height < 28:
-                    continue
-                if rect is None and not _aspect_ok(float(pix.width), float(pix.height)):
                     continue
                 if pix.n - pix.alpha >= 4:
                     pix = pymupdf.Pixmap(pymupdf.csRGB, pix)  # type: ignore[no-untyped-call]
@@ -577,9 +749,9 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                     AssetReference(
                         filename=filename,
                         url=f"/assets/{filename}",
-                        column=self._column_for_rect(rect, pw) if rect is not None else None,
-                        y0=float(rect.y0) if rect is not None else None,
-                        y1=float(rect.y1) if rect is not None else None,
+                        column=self._column_for_rect(rect, pw),
+                        y0=float(rect.y0),
+                        y1=float(rect.y1),
                     )
                 )
             finally:
@@ -587,6 +759,9 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
 
         if fig_idx == 0:
             for rect in _cluster_drawing_rects(page):
+                # Skip vector clusters that belong to an already-extracted Markdown table
+                if any(_rects_near(rect, tr, margin=4.0) for tr in ex_rects):
+                    continue
                 fig_idx += 1
                 clip_pix: Any = page.get_pixmap(clip=rect, dpi=150)
                 filename = f"{exam_uid}_p{page_idx}_fig{fig_idx}.png"

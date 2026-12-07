@@ -43,14 +43,22 @@ _KEEP_HYPHEN_PREFIXES = frozenset(
 _STRUCTURAL_START_RE = re.compile(
     r"^(?:"
     r"(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[\.\-–\)]\s+"
+    r"|(?:i|ii|iii|iv|v|vi)\)\s+"
     r"|\d{1,2}\s*[\.\)]\s+"
+    r"|\(\s*\)\s+"
     r"|[•●▪◦\-\*–]\s+"
     r"|\([A-E]\)\s+"
     r"|[A-E][\)\.]\s+"
     r"|\|"
     r"|\$\$"
     r"|```"
+    r"|\*\*[^*]+\*\*$"
+    r"|(?:Fonte:\s*|https?://)"
     r")"
+)
+_KEY_VALUE_LINE_RE = re.compile(r"^[A-ZÀ-Ý][A-Za-zÀ-ÿ\s]{1,28}:\s+\S+")
+_CITATION_START_RE = re.compile(
+    r"^(?:Fonte:\s*|https?://|[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{3,},\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-zà-ÿ]+)"
 )
 
 _NUMERIC_TABLE_ROW_RE = re.compile(r"(?:\b\d+(?:[.,]\d+)?\b\s+){3,}\b\d+(?:[.,]\d+)?\b")
@@ -105,47 +113,91 @@ def _reflow_prose_block(block: str) -> str:
     if not lines:
         return ""
 
-    out: list[str] = []
+    # Preserve poem stanzas: if a paragraph block consists of >=3 short lines (<50 chars),
+    # keep each verse on its own line rather than reflowing into prose.
+    paragraphs: list[list[str]] = []
+    cur_p: list[str] = []
     for ln in lines:
         if ln == "":
-            if out and out[-1] != "":
-                out.append("")
-            continue
-
-        if not out or out[-1] == "":
-            out.append(ln)
-            continue
-
-        prev = out[-1]
-        # Keep numeric table rows on separate lines (never flatten actuarial/data tables)
-        if _NUMERIC_TABLE_ROW_RE.search(ln) or _NUMERIC_TABLE_ROW_RE.search(prev):
-            out.append(ln)
-            continue
-
-        # Keep structural breaks intact (Roman numerals, numbered premises, bullets, tables, math)
-        if _STRUCTURAL_START_RE.match(ln) or _STRUCTURAL_START_RE.match(prev) and (
-            _TERMINAL_PUNCT_RE.search(prev)
-        ):
-            out.append(ln)
-            continue
-
-        # Rejoin broken hyphenation across line breaks
-        if _HYPHEN_END_RE.search(prev) and _LEADING_LOWER_RE.match(ln):
-            out[-1] = _join_hyphenated(prev, ln)
-            continue
-
-        # Join wrapped prose continuation lines
-        if not _TERMINAL_PUNCT_RE.search(prev) or _LEADING_LOWER_RE.match(ln):
-            out[-1] = f"{prev} {ln}"
-            continue
-
-        # Keep separation after intro lines ending in ':'
-        if prev.endswith(":"):
-            out.append(ln)
+            if cur_p:
+                paragraphs.append(cur_p)
+                cur_p = []
         else:
-            out[-1] = f"{prev} {ln}"
+            cur_p.append(ln)
+    if cur_p:
+        paragraphs.append(cur_p)
 
-    joined = "\n".join(out).strip()
+    rendered_paragraphs: list[str] = []
+    for p_lines in paragraphs:
+        # Table block: keep all pipe rows intact
+        if len(p_lines) >= 2 and all(ln.startswith("|") for ln in p_lines):
+            rendered_paragraphs.append("\n".join(p_lines))
+            continue
+
+        # Poem stanza heuristic: >=3 short non-structural lines (avg <= 44 chars, max <= 54),
+        # allowing an optional leading bold title line (e.g. "**Acrobata da Dor**")
+        verse_candidates = (
+            p_lines[1:]
+            if len(p_lines) >= 4 and p_lines[0].startswith("**") and p_lines[0].endswith("**")
+            else p_lines
+        )
+        non_list = [ln for ln in verse_candidates if not _STRUCTURAL_START_RE.match(ln)]
+        if (
+            len(verse_candidates) >= 3
+            and len(non_list) == len(verse_candidates)
+            and max(len(ln) for ln in verse_candidates) <= 54
+            and (sum(len(ln) for ln in verse_candidates) / len(verse_candidates)) <= 44.0
+        ):
+            rendered_paragraphs.append("\n".join(p_lines))
+            continue
+
+        out: list[str] = []
+        for ln in p_lines:
+            if not out:
+                out.append(ln)
+                continue
+
+            prev = out[-1]
+            # Keep numeric table rows on separate lines
+            if _NUMERIC_TABLE_ROW_RE.search(ln) or _NUMERIC_TABLE_ROW_RE.search(prev):
+                out.append(ln)
+                continue
+
+            # Keep citations, bold titles, table rows, key-value rows, and list items separate
+            if (
+                _STRUCTURAL_START_RE.match(ln)
+                or _CITATION_START_RE.match(ln)
+                or _KEY_VALUE_LINE_RE.match(ln)
+                or prev.startswith("|")
+                or prev.startswith("http://")
+                or prev.startswith("https://")
+                or prev.startswith("Fonte:")
+                or ("http://" in prev or "https://" in prev)
+                or (prev.startswith("**") and prev.endswith("**"))
+                or (_STRUCTURAL_START_RE.match(prev) and _TERMINAL_PUNCT_RE.search(prev))
+                or _KEY_VALUE_LINE_RE.match(prev)
+            ):
+                out.append(ln)
+                continue
+
+            # Rejoin broken hyphenation across line breaks
+            if _HYPHEN_END_RE.search(prev) and _LEADING_LOWER_RE.match(ln):
+                out[-1] = _join_hyphenated(prev, ln)
+                continue
+
+            # Join wrapped prose continuation lines
+            if not _TERMINAL_PUNCT_RE.search(prev) or _LEADING_LOWER_RE.match(ln):
+                out[-1] = f"{prev} {ln}"
+                continue
+
+            if prev.endswith(":"):
+                out.append(ln)
+            else:
+                out[-1] = f"{prev} {ln}"
+
+        rendered_paragraphs.append("\n".join(out))
+
+    joined = "\n\n".join(p for p in rendered_paragraphs if p.strip()).strip()
 
     def _fix_inline_hyphen(m: re.Match[str]) -> str:
         left, right = m.group(1), m.group(2)

@@ -71,3 +71,74 @@ def test_reflow_wraps_and_indents_code_snippets_without_breaking_surrounding_pro
     assert "  public virtual void Respirar()" in cleaned
     assert '    Console.WriteLine("Ok");' in cleaned
     assert "Julgue o item subsequente com base na classe acima." in cleaned
+
+
+def test_reflow_preserves_paragraph_breaks_and_isolates_abnt_citation() -> None:
+    raw = (
+        "Leia o texto a seguir.\n"
+        "\n"
+        "Vendo-a comer, não entendo os motivos de termos nos separado,\n"
+        "agora é tudo tão nebuloso que me perco buscando razões.\n"
+        "\n"
+        "SIQUEIRA, Mauro. Pequenas colisões. Rio de Janeiro: Bando, 2025. p.177.\n"
+        "\n"
+        "No fragmento apresentado, observa-se a presença de diferentes\n"
+        "tipologias textuais."
+    )
+    cleaned = reflow_pdf_prose(raw)
+    paragraphs = [p.strip() for p in cleaned.split("\n\n") if p.strip()]
+    assert len(paragraphs) == 4
+    assert paragraphs[0] == "Leia o texto a seguir."
+    assert "separado, agora é tudo tão nebuloso" in paragraphs[1]
+    assert paragraphs[2] == (
+        "SIQUEIRA, Mauro. Pequenas colisões. Rio de Janeiro: Bando, 2025. p.177."
+    )
+    assert paragraphs[3] == (
+        "No fragmento apresentado, observa-se a presença de diferentes tipologias textuais."
+    )
+
+
+def test_reflow_preserves_poem_stanzas_bold_title_and_url() -> None:
+    raw = (
+        "Leia o poema a seguir.\n"
+        "\n"
+        "**Acrobata da Dor**\n"
+        "Gargalha, ri, num riso de tormenta,\n"
+        "como um palhaço, que desengonçado,\n"
+        "nervoso, ri, num riso absurdo, inflado\n"
+        "de uma ironia e de uma dor violenta.\n"
+        "\n"
+        "Da gargalhada atroz, sanguinolenta,\n"
+        "agita os guizos, e convulsionado\n"
+        "Salta, gavroche, salta clown, varado\n"
+        "pelo estertor dessa agonia lenta...\n"
+        "\n"
+        "https://www.escritas.org/pt/t/13184/acrobata-da-dor\n"
+        "\n"
+        "No poema, o eu lírico constrói sentidos."
+    )
+    cleaned = reflow_pdf_prose(raw)
+    assert "**Acrobata da Dor**\nGargalha, ri, num riso de tormenta,\n" in cleaned
+    assert "como um palhaço, que desengonçado,\nnervoso, ri, num riso absurdo, inflado" in cleaned
+    assert "\n\nDa gargalhada atroz, sanguinolenta,\nagita os guizos" in cleaned
+    assert "\n\nhttps://www.escritas.org/pt/t/13184/acrobata-da-dor\n\n" in cleaned
+
+
+def test_reflow_preserves_key_value_profile_checkboxes_and_markdown_table() -> None:
+    raw = (
+        "**Perfil do Acadêmico**\n"
+        "Cadeira: 35\n"
+        "Posição: Atual\n"
+        "Antecessor: Cândido Mendes de Almeida\n"
+        "\n"
+        "| Categoria | Papel específico |\n"
+        "| --- | --- |\n"
+        "| 1. Interpessoal | ( ) Líder |\n"
+        "\n"
+        "( ) Primeira afirmação.\n"
+        "( ) Segunda afirmação."
+    )
+    cleaned = reflow_pdf_prose(raw)
+    assert "**Perfil do Acadêmico**\nCadeira: 35\nPosição: Atual" in cleaned
+    assert "| Categoria | Papel específico |\n| --- | --- |" in cleaned
+    assert "( ) Primeira afirmação.\n( ) Segunda afirmação." in cleaned
