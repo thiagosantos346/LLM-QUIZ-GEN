@@ -76,7 +76,7 @@ def _group_words_into_lines(
     return blocks
 
 
-def _rects_near(a: Any, b: Any, margin: float = 16.0) -> bool:
+def _rects_near(a: Any, b: Any, margin: float = 6.0) -> bool:
     return not (
         a.x1 + margin < b.x0
         or b.x1 + margin < a.x0
@@ -86,29 +86,61 @@ def _rects_near(a: Any, b: Any, margin: float = 16.0) -> bool:
 
 
 def _aspect_ok(w: float, h: float) -> bool:
-    if w < 60.0 or h < 45.0:
+    if w < 45.0 or h < 35.0:
         return False
     ratio = max(w / h, h / w)
-    return ratio <= 12.0
+    return ratio <= 10.0
+
+
+_QUESTION_PROSE_NOISE_RE = re.compile(
+    r"(?:QUEST[ÃA]O\s+\d+|\(A\)[\s\S]{5,}\(B\)|\n[A-E]\)\s+)",
+    re.IGNORECASE,
+)
 
 
 def _cluster_drawing_rects(page: Any) -> list[Any]:
-    """Clusters vector drawings into real diagram bounding boxes, discarding draft/layout boxes."""
+    """Clusters vector drawings into tight diagram boxes, discarding page chrome & text frames."""
+    pw, ph = float(page.rect.width), float(page.rect.height)
+    if pw <= 0 or ph <= 0:
+        return []
+
+    drawings = page.get_drawings()
+    # Scanned / vectorized-glyph pages (e.g. 30,000+ micro-paths) are NOT clean diagrams
+    if not drawings or len(drawings) > 3500:
+        return []
+
+    top_chrome = ph * 0.075
+    bot_chrome = ph * 0.925
+
     raw_items: list[tuple[Any, int]] = []
-    for d in page.get_drawings():
+    for d in drawings:
         r = d.get("rect")
         if r is None:
             continue
-        if r.width < 4 and r.height < 4:
+        rw, rh = float(r.width), float(r.height)
+        if rw < 3.0 and rh < 3.0:
+            continue
+        # Discard header/footer chrome
+        if float(r.y1) <= top_chrome or float(r.y0) >= bot_chrome:
+            continue
+        # Discard page/column separator rules & full-page border frames
+        if rw > pw * 0.55 and rh < 4.5:
+            continue
+        if rh > ph * 0.45 and rw < 4.5:
+            continue
+        if rw > pw * 0.82 and rh > ph * 0.70:
             continue
         items_count = len(d.get("items", ())) or 1
         raw_items.append((pymupdf.Rect(r), items_count))  # type: ignore[no-untyped-call]
+
+    if not raw_items:
+        return []
 
     clusters: list[tuple[Any, int]] = []
     for rect, count in raw_items:
         merged = False
         for idx, (existing, ex_count) in enumerate(clusters):
-            if _rects_near(existing, rect):
+            if _rects_near(existing, rect, margin=6.0):
                 clusters[idx] = (existing | rect, ex_count + count)
                 merged = True
                 break
@@ -122,7 +154,7 @@ def _cluster_drawing_rects(page: Any) -> list[Any]:
         for c, cnt in clusters:
             hit = False
             for idx, (ex, ex_cnt) in enumerate(next_clusters):
-                if _rects_near(ex, c):
+                if _rects_near(ex, c, margin=6.0):
                     next_clusters[idx] = (ex | c, ex_cnt + cnt)
                     hit = True
                     changed = True
@@ -131,19 +163,29 @@ def _cluster_drawing_rects(page: Any) -> list[Any]:
                 next_clusters.append((c, cnt))
         clusters = next_clusters
 
-    pw, ph = float(page.rect.width), float(page.rect.height)
+    page_area = pw * ph
     valid: list[Any] = []
     for rect, primitive_count in clusters:
         w, h = float(rect.width), float(rect.height)
         if not _aspect_ok(w, h):
             continue
-        if w > pw * 0.92 and h > ph * 0.85:
+        # Never capture full-page or half-page layout frames
+        if (w * h) / page_area > 0.45:
+            continue
+        if w > pw * 0.85 and h > ph * 0.55:
             continue
         clip_text = str(page.get_text("text", clip=rect) or "").strip()
         if "rascunho" in clip_text.lower():
             continue
-        # Discard empty hollow boxes (single rectangle with no internal vector complexity or text)
-        if primitive_count <= 1 and len(clip_text) < 15:
+        # Discard boxes enclosing full question text / alternatives (text callout, not a figure)
+        if _QUESTION_PROSE_NOISE_RE.search(clip_text):
+            continue
+        if len(clip_text) > 350 and primitive_count < 25:
+            continue
+        # Require real graphic complexity (not a single border/underline)
+        if primitive_count < 3 and len(clip_text) < 20:
+            continue
+        if primitive_count <= 2 and len(clip_text) > 120:
             continue
         valid.append(rect)
     return valid
@@ -249,9 +291,19 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             for page_idx, page in enumerate(doc, start=1):
                 blocks = self._extract_clean_blocks(page, repeated_lines)
                 text = "\n".join(b.text for b in blocks)
-                assets = self._extract_images(
-                    doc, page, page_idx, exam_uid, assets_dir, xref_pages, geom_pages, total_pages
-                )
+                if self._is_cover_page(page_idx, text):
+                    assets: list[AssetReference] = []
+                else:
+                    assets = self._extract_images(
+                        doc,
+                        page,
+                        page_idx,
+                        exam_uid,
+                        assets_dir,
+                        xref_pages,
+                        geom_pages,
+                        total_pages,
+                    )
                 pages.append(
                     ParsedPage(
                         page_number=page_idx,
@@ -332,6 +384,28 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 )
         return filtered
 
+    def _is_cover_page(self, page_idx: int, text: str) -> bool:
+        if page_idx != 1:
+            return False
+        has_question = any(_QUESTION_START_RE.match(ln.strip()) for ln in text.splitlines())
+        if has_question:
+            return False
+        low = text.lower()
+        return any(
+            marker in low
+            for marker in (
+                "instruções",
+                "instrucoes",
+                "sua prova",
+                "não abra",
+                "nao abra",
+                "folha de respostas",
+                "caderno de questões",
+                "caderno de questoes",
+                "tipo 1",
+            )
+        )
+
     def _column_for_rect(self, rect: Any, page_width: float) -> int:
         w = float(rect.width)
         if w > page_width * 0.65:
@@ -354,6 +428,8 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         seen_xrefs: set[int] = set()
         fig_idx = 0
         pw = float(page.rect.width)
+        ph = float(page.rect.height)
+        page_area = max(1.0, pw * ph)
 
         for img_info in page.get_images(full=True):
             xref = int(img_info[0])
@@ -366,15 +442,23 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             rects = list(page.get_image_rects(xref))
             rect = rects[0] if rects else None
             if rect is not None:
+                rw, rh = float(rect.width), float(rect.height)
+                # Discard header/footer logos and full-page scans/watermarks
+                if float(rect.y1) <= ph * 0.09 or float(rect.y0) >= ph * 0.91:
+                    continue
+                if (rw * rh) / page_area > 0.65:
+                    continue
+                if rw > pw * 0.88 and rh > ph * 0.78:
+                    continue
                 sig = (
                     round(float(rect.x0)),
                     round(float(rect.y0)),
-                    round(float(rect.width)),
-                    round(float(rect.height)),
+                    round(rw),
+                    round(rh),
                 )
                 if total_pages >= 2 and geom_pages.get(sig, 0) >= 2:
                     continue
-                if not _aspect_ok(float(rect.width), float(rect.height)):
+                if not _aspect_ok(rw, rh):
                     continue
                 clip_text = str(page.get_text("text", clip=rect) or "")
                 if "rascunho" in clip_text.lower():

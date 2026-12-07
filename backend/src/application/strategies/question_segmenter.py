@@ -7,6 +7,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from src.application.services.math_normalizer import normalize_math_to_latex
 from src.domain import (
     AlternativeMap,
     AnswerKeyEntry,
@@ -283,14 +284,19 @@ class GenericExamParserStrategy(IExamParserStrategy):
 
             uid = f"{exam_uid}-q{num}"
             entry = answer_key.get(num) if answer_key else None
+            normalized_stmt = normalize_math_to_latex(statement_text)
+            normalized_assoc = normalize_math_to_latex(assoc_text) if assoc_text else None
+            normalized_alts = AlternativeMap(
+                items=tuple((k, LatexText(normalize_math_to_latex(v.raw))) for k, v in alts.items)
+            )
             q = ExtractedQuestion(
                 uid=uid,
                 exam_uid=exam_uid,
                 original_number=num,
                 metadata=metadata,
-                associated_text=assoc_text,
-                statement=LatexText(statement_text),
-                alternatives=alts,
+                associated_text=normalized_assoc,
+                statement=LatexText(normalized_stmt),
+                alternatives=normalized_alts,
                 assets=resolved_assets,
                 extraction_warning=warning,
             )

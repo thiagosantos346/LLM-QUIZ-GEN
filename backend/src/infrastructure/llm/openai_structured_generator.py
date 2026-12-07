@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import replace
 from typing import Any
 
+from src.application.services.math_normalizer import normalize_math_to_latex
 from src.domain import (
     AlternativeMap,
     BlindSolveAssessment,
@@ -20,15 +22,22 @@ from src.domain import (
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleClientFactory
 
 _LETTERS = ("A", "B", "C", "D", "E")
+_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
 
 
 def _strip_json_fences(raw: str) -> str:
-    text = raw.strip()
+    """Removes <think> blocks (e.g. DeepSeek-R1), markdown fences, and isolates the JSON object."""
+    text = _THINK_BLOCK_RE.sub("", raw).strip()
     if text.startswith("```"):
         lines = text.splitlines()
         if len(lines) >= 2:
             lines = lines[1:-1] if lines[-1].strip().startswith("```") else lines[1:]
             text = "\n".join(lines).strip()
+    if not text.startswith("{"):
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start : end + 1]
     return text
 
 
@@ -194,10 +203,16 @@ class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
         client = self._factory.create(profile)
         chunks_text = "\n\n".join(source_chunks)
         user_prompt = (
-            f"Fontes Teóricas:\n{chunks_text}\n\n"
-            'Retorne JSON válido: {"questions": [{"stem": str, "alternatives": {"A": ...}, '
-            '"correct_option": str, "evidence_quote": str, '
-            '"distractor_diagnostics": [{"letter": str, "trap_type": str, "explanation": str}]}]}'
+            f"Fontes Teóricas / Diretriz:\n{chunks_text}\n\n"
+            "Regras obrigatórias de saída:\n"
+            "1. Retorne APENAS JSON válido (sem texto antes ou depois do JSON).\n"
+            "2. Enunciado organizado e rigoroso (contextualização + premissas ou caso prático).\n"
+            "3. Símbolos matemáticos/lógicos SEMPRE em KaTeX (`$...$` inline ou `$$...$$`).\n"
+            "4. Preencha `distractor_diagnostics` para TODAS as alternativas incorretas.\n"
+            'Formato JSON:\n{"questions": [{"stem": str, "alternatives": {"A": str, "B": str}, '
+            '"correct_option": "A", "evidence_quote": "Resolução passo a passo e fundamento...", '
+            '"distractor_diagnostics": [{"letter": "B", "trap_type": "inversao_conceitual", '
+            '"explanation": "Por que B está incorreta..."}]}]}'
         )
         for _attempt in range(2):
             resp = client.chat.completions.create(
@@ -206,7 +221,7 @@ class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
-                temperature=0.2,
+                temperature=0.25,
             )
             raw = resp.choices[0].message.content or ""
             try:
@@ -218,15 +233,20 @@ class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
                         board=board,
                         bloom_level=bloom_level,
                         topic=topic,
-                        stem=LatexText(str(item["stem"])),
-                        alternatives=AlternativeMap.from_mapping(item["alternatives"]),
+                        stem=LatexText(normalize_math_to_latex(str(item["stem"]))),
+                        alternatives=AlternativeMap.from_mapping(
+                            {
+                                str(k).upper(): normalize_math_to_latex(str(v))
+                                for k, v in dict(item["alternatives"]).items()
+                            }
+                        ),
                         correct_option=str(item["correct_option"]).upper(),
-                        evidence_quote=str(item["evidence_quote"]),
+                        evidence_quote=normalize_math_to_latex(str(item["evidence_quote"])),
                         distractor_diagnostics=tuple(
                             DistractorDiagnostic(
                                 letter=str(d["letter"]).upper(),
                                 trap_type=str(d["trap_type"]),
-                                explanation=str(d["explanation"]),
+                                explanation=normalize_math_to_latex(str(d["explanation"])),
                             )
                             for d in item.get("distractor_diagnostics", [])
                         ),

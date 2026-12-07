@@ -78,7 +78,7 @@ export function RichContent({ text, className = "" }: { text: string; className?
       {blocks.map((block, i) => {
         const lines = block.split("\n").filter((l) => l.trim());
         if (lines.length >= 2 && lines.every((l) => l.trim().startsWith("|"))) return <Table key={i} lines={lines} />;
-        return <p key={i}><Inline text={block} /></p>;
+        return <p key={i} className="whitespace-pre-line"><Inline text={block} /></p>;
       })}
     </div>
   );
