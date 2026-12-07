@@ -85,6 +85,40 @@ class IndexQuestionsForRagUseCase:
             embedding_model=self._embeddings.model_name,
         )
 
+    def index_subset(self, subset: Sequence[ExtractedQuestion]) -> IndexSyncStatus:
+        """Incrementally embeds `subset` into Vector Store and refreshes fast in-memory BM25."""
+        if subset:
+            sub_ids = [q.uid for q in subset]
+            sub_docs = [build_semantic_document(q) for q in subset]
+            sub_metas = [
+                {
+                    "board": q.metadata.board,
+                    "year": str(q.metadata.year or ""),
+                    "status": q.status,
+                    "exam_uid": q.exam_uid,
+                }
+                for q in subset
+            ]
+            vectors = self._embeddings.embed_texts(sub_docs)
+            self._vectors.upsert_documents(sub_ids, vectors, sub_docs, sub_metas)
+
+        all_questions = self._questions.list_all()
+        if all_questions:
+            self._lexical.index_documents(
+                [q.uid for q in all_questions],
+                [build_semantic_document(q) for q in all_questions],
+            )
+        else:
+            self._lexical.index_documents([], [])
+
+        indexed = self._vectors.count()
+        return IndexSyncStatus(
+            total_questions=len(all_questions),
+            indexed_vectors=indexed,
+            pending_count=max(0, len(all_questions) - indexed),
+            embedding_model=self._embeddings.model_name,
+        )
+
     def status(self) -> IndexSyncStatus:
         total = len(self._questions.list_all())
         indexed = self._vectors.count()

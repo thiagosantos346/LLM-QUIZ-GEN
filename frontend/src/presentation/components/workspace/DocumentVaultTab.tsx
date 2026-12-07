@@ -60,6 +60,7 @@ export function DocumentVaultTab({
     readonly failed: number;
     readonly currentFile: string;
     readonly percent: number;
+    readonly mode: "inspect" | "extract";
   } | null>(null);
 
   const hydrateFromListing = (listing: DocumentVaultListDto) => {
@@ -248,6 +249,7 @@ export function DocumentVaultTab({
       failed: 0,
       currentFile: targets[0]?.exam_document?.filename ?? targets[0]?.exam_doc_id ?? "",
       percent: 0,
+      mode: "inspect",
     });
 
     const worker = async () => {
@@ -277,6 +279,7 @@ export function DocumentVaultTab({
             failed,
             currentFile: label,
             percent: Math.round((completed / targets.length) * 100),
+            mode: "inspect",
           });
         }
       }
@@ -304,6 +307,73 @@ export function DocumentVaultTab({
         : [...current, name];
       return { ...prev, [pairId]: next };
     });
+  };
+
+  const handleExtractBatch = async (targets: readonly ExamAnswerPairDto[]) => {
+    if (targets.length === 0) return;
+    setBusy(true);
+    setError(null);
+    const concurrency = Math.min(2, targets.length);
+    let cursor = 0;
+    let completed = 0;
+    let failed = 0;
+    let totalExtracted = 0;
+    setBatchInspectProgress({
+      completed: 0,
+      total: targets.length,
+      failed: 0,
+      currentFile: targets[0]?.exam_document?.filename ?? targets[0]?.exam_doc_id ?? "",
+      percent: 0,
+      mode: "extract",
+    });
+
+    const worker = async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= targets.length) return;
+        const pair = targets[idx]!;
+        const label = pair.exam_document?.filename ?? pair.exam_doc_id;
+        try {
+          const cats = categoriesByPair[pair.id] ?? pair.inspected_categories ?? [];
+          const selected = selectedCatsByPair[pair.id] ?? cats.map((c) => c.name);
+          const noticeId = noticeByPair[pair.id] || notices[0]?.id;
+          const res = await vault.extractPair(pair.id, {
+            selected_categories: selected,
+            public_notice_id: noticeId,
+          });
+          totalExtracted += res.extracted_count;
+        } catch {
+          failed += 1;
+        } finally {
+          completed += 1;
+          setBatchInspectProgress({
+            completed,
+            total: targets.length,
+            failed,
+            currentFile: label,
+            percent: Math.round((completed / targets.length) * 100),
+            mode: "extract",
+          });
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      await reload();
+      if (totalExtracted > 0) {
+        onExtracted(totalExtracted);
+      }
+      const ok = targets.length - failed;
+      onNotify?.(
+        failed > 0 ? "error" : "success",
+        `Extração em lote concluída: ${totalExtracted} questão(ões) de ${ok}/${targets.length} par(es)${failed > 0 ? ` (${failed} falha(s))` : ""}.`
+      );
+    } finally {
+      setBusy(false);
+      setBatchInspectProgress(null);
+    }
   };
 
   const handleExtractPair = async (pairId: string) => {
@@ -584,7 +654,8 @@ export function DocumentVaultTab({
                       onClick={() => void handleExtractPair(pair.id)}
                       className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
-                      Extrair Selecionadas ({selectedCats.length})
+                      {isExtracted ? "Reextrair Selecionadas" : "Extrair Selecionadas"} (
+                      {selectedCats.length})
                     </button>
                   </div>
                 </div>
@@ -624,17 +695,35 @@ export function DocumentVaultTab({
                       <MaterialIcon name="playlist_add_check" className="text-sm" />
                       Inspecionar Pendentes ({pendingPairs.length})
                     </button>
-                    {inspectedPairs.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleInspectBatch(inspectedPairs, true)}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-50"
-                      >
-                        <MaterialIcon name="refresh" className="text-sm" />
-                        Refazer Todas ({inspectedPairs.length})
-                      </button>
-                    )}
+                    {inspectedPairs.length > 0 && (() => {
+                      const unextractedInspected = inspectedPairs.filter(
+                        (p) => p.exam_document?.status !== "EXTRACTED"
+                      );
+                      return (
+                        <>
+                          {unextractedInspected.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleExtractBatch(unextractedInspected)}
+                              className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              <MaterialIcon name="download_done" className="text-sm" />
+                              Extrair Pendentes ({unextractedInspected.length})
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleInspectBatch(inspectedPairs, true)}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            <MaterialIcon name="refresh" className="text-sm" />
+                            Refazer Todas ({inspectedPairs.length})
+                          </button>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -642,8 +731,11 @@ export function DocumentVaultTab({
                   <div className="space-y-1.5 rounded-2xl bg-indigo-50 p-3 text-xs ring-1 ring-indigo-200">
                     <div className="flex items-center justify-between font-semibold text-indigo-900">
                       <span>
-                        Inspecionando categorias: {batchInspectProgress.completed} /{" "}
-                        {batchInspectProgress.total} · {batchInspectProgress.currentFile}
+                        {batchInspectProgress.mode === "extract"
+                          ? "Extraindo questões"
+                          : "Inspecionando categorias"}
+                        : {batchInspectProgress.completed} / {batchInspectProgress.total} ·{" "}
+                        {batchInspectProgress.currentFile}
                       </span>
                       <span>{batchInspectProgress.percent}%</span>
                     </div>

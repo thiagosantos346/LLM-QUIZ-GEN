@@ -264,17 +264,19 @@ async def inspect_all_pending_categories(
 
 
 @router.post("/pairs/{pair_id}/extract", response_model=PairExtractionOut)
-def extract_pair(
+async def extract_pair(
     pair_id: str,
     payload: ExtractPairIn | None = None,
     container: ServiceContainer = Depends(get_container),
 ) -> PairExtractionOut:
     body = payload or ExtractPairIn()
     try:
-        res = container.extract_pair_questions.execute(
-            pair_id,
-            selected_categories=body.selected_categories or None,
-            public_notice_id=body.public_notice_id,
+        res = await run_in_threadpool(
+            lambda: container.extract_pair_questions.execute(
+                pair_id,
+                selected_categories=body.selected_categories or None,
+                public_notice_id=body.public_notice_id,
+            )
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

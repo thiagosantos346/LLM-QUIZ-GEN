@@ -726,6 +726,10 @@ class ExtractPairQuestionsUseCase:
                         allowed_numbers.add(n)
 
         exam_uid = f"exam-{exam_doc.sha256[:8]}"
+        # Remove any stale PNG captures from prior parser versions before re-extracting
+        if self._assets_dir.exists():
+            for stale in self._assets_dir.glob(f"{exam_uid}_*.png"):
+                stale.unlink(missing_ok=True)
         pages = self._pdf_parser.parse_pdf(exam_bytes, exam_uid, self._assets_dir)
         segmented = self._segmenter.segment(
             pages=pages,
@@ -753,7 +757,7 @@ class ExtractPairQuestionsUseCase:
             )
 
         self._questions.save_many(filtered)
-        self._rag_index.execute()
+        self._rag_index.index_subset(filtered)
 
         # RAG syllabus labeling against selected or active PublicNotice
         labeled_count = 0
