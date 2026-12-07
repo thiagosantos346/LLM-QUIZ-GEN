@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+﻿# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
   Bootstrap unificado para os 3 serviços do LLM-QUIZ-GEN:
@@ -176,56 +176,180 @@ if ($ollamaTags) {
 }
 
 # ==============================================================================
-# 2/3 — BACKEND FASTAPI/UVICORN (:8000)
+# 2/3 & 3/3 — SUPERVISOR COM HOT-RELOAD ISOLADO E AUTO-RESTART (BACK + FRONT)
 # ==============================================================================
-Write-Host "[2/3] Iniciando Backend FastAPI em http://0.0.0.0:8000..." -ForegroundColor Cyan
-Stop-PortTree 8000 "Backend FastAPI"
-Stop-PortTree 3000 "Frontend Next.js"
-
 $env:OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 $env:EXAM_ENGINE_EMBED_URL = "http://127.0.0.1:11434/v1"
 $env:EXAM_ENGINE_EMBED_MODEL = "nomic-embed-text"
 
-$backendProc = Start-Process `
-    -FilePath $uvicornExe `
-    -ArgumentList "src.presentation.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "src" `
-    -WorkingDirectory $backendDir `
-    -PassThru `
-    -NoNewWindow
-
-$backendReady = $false
-for ($i = 0; $i -lt 90; $i++) {
-    if ($backendProc.HasExited) {
-        Write-Error "Backend encerrou inesperadamente (código $($backendProc.ExitCode))."
-        exit 1
+function Get-DirFingerprint([string]$dir, [string[]]$patterns) {
+    if (-not (Test-Path $dir)) { return "" }
+    $items = foreach ($pat in $patterns) {
+        Get-ChildItem -Path $dir -Recurse -Filter $pat -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch "\\(\.venv|__pycache__|node_modules|\.next|\.git)\\" }
     }
-    Start-Sleep -Milliseconds 500
-    if (Test-Backend) {
-        $backendReady = $true
-        break
+    $lines = $items | Sort-Object FullName | ForEach-Object {
+        "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$($_.Length)"
     }
+    return ($lines -join "`n")
 }
 
-if (-not $backendReady) {
-    Write-Error "Backend não respondeu em /health e /api/v1/documents dentro de 45s."
-    & taskkill /PID $backendProc.Id /T /F 2>$null | Out-Null
-    exit 1
+function Get-FilesFingerprint([string[]]$paths) {
+    $lines = foreach ($p in $paths) {
+        if (Test-Path $p) {
+            $f = Get-Item $p -ErrorAction SilentlyContinue
+            if ($f) { "$($f.FullName)|$($f.LastWriteTimeUtc.Ticks)|$($f.Length)" }
+        }
+    }
+    return ($lines -join "`n")
 }
-Write-Host "  Backend ONLINE em http://127.0.0.1:8000 (/health + /api/v1/documents OK)." -ForegroundColor Green
 
-# ==============================================================================
-# 3/3 — FRONTEND NEXT.JS (:3000)
-# ==============================================================================
+function Start-BackendProc {
+    Stop-PortTree 8000 "Backend FastAPI"
+    $proc = Start-Process `
+        -FilePath $uvicornExe `
+        -ArgumentList "src.presentation.main:app", "--host", "0.0.0.0", "--port", "8000" `
+        -WorkingDirectory $backendDir `
+        -PassThru `
+        -NoNewWindow
+
+    $ready = $false
+    for ($i = 0; $i -lt 90; $i++) {
+        if ($proc.HasExited) {
+            Write-Host "  [BACKEND] Encerrou durante boot (código $($proc.ExitCode))." -ForegroundColor Red
+            return $proc
+        }
+        Start-Sleep -Milliseconds 500
+        if (Test-Backend) {
+            $ready = $true
+            break
+        }
+    }
+    if ($ready) {
+        Write-Host "  [BACKEND] ONLINE em http://127.0.0.1:8000 (PID $($proc.Id))" -ForegroundColor Green
+    } else {
+        Write-Host "  [BACKEND] Timeout de 45s aguardando /health — reiniciando..." -ForegroundColor Red
+        & taskkill /PID $proc.Id /T /F 2>$null | Out-Null
+    }
+    return $proc
+}
+
+function Start-FrontendProc {
+    Stop-PortTree 3000 "Frontend Next.js"
+    $proc = Start-Process `
+        -FilePath "cmd.exe" `
+        -ArgumentList "/c", "npm.cmd", "run", "dev" `
+        -WorkingDirectory $frontendDir `
+        -PassThru `
+        -NoNewWindow
+
+    for ($i = 0; $i -lt 40; $i++) {
+        if ($proc.HasExited) {
+            Write-Host "  [FRONTEND] Encerrou durante boot (código $($proc.ExitCode))." -ForegroundColor Red
+            return $proc
+        }
+        Start-Sleep -Milliseconds 500
+        if (Test-Frontend) {
+            Write-Host "  [FRONTEND] ONLINE em http://localhost:3000 (PID $($proc.Id), HMR ativo)" -ForegroundColor Green
+            return $proc
+        }
+    }
+    Write-Host "  [FRONTEND] Iniciado (PID $($proc.Id)) — aguardando compilação inicial em http://localhost:3000" -ForegroundColor Yellow
+    return $proc
+}
+
+Write-Host "[2/3] Iniciando Backend FastAPI em http://0.0.0.0:8000..." -ForegroundColor Cyan
+$backendProc = Start-BackendProc
+
 Write-Host "[3/3] Iniciando Frontend Next.js em http://localhost:3000..." -ForegroundColor Cyan
-Write-Host "  Pressione Ctrl+C para encerrar Frontend e Backend com segurança (sem processos zumbis)." -ForegroundColor DarkGray
+$frontendProc = Start-FrontendProc
+
+$backendSrcDir = Join-Path $backendDir "src"
+$frontendConfigFiles = @(
+    (Join-Path $frontendDir "next.config.ts"),
+    (Join-Path $frontendDir "next.config.mjs"),
+    (Join-Path $frontendDir "next.config.js"),
+    (Join-Path $frontendDir "package.json")
+)
+
+$lastBackendFp = Get-DirFingerprint $backendSrcDir @("*.py", "*.sql")
+$lastFrontendCfgFp = Get-FilesFingerprint $frontendConfigFiles
+$tick = 0
+
+Write-Host "`n[SUPERVISOR] Ativo! Hot-reload isolado + auto-restart em caso de falha." -ForegroundColor Cyan
+Write-Host "  - Backend  (backend/src/*.py,*.sql) -> reinicia APENAS o Backend" -ForegroundColor DarkGray
+Write-Host "  - Frontend (frontend/src/**)        -> Fast Refresh nativo (HMR); config -> reinicia APENAS o Frontend" -ForegroundColor DarkGray
+Write-Host "  - Crash/queda de qualquer serviço   -> reinício automático isolado" -ForegroundColor DarkGray
+Write-Host "  - Pressione Ctrl+C para encerrar com segurança.`n" -ForegroundColor DarkGray
 
 try {
-    Push-Location $frontendDir
-    & npm.cmd run dev
+    while ($true) {
+        Start-Sleep -Seconds 1
+        $tick += 1
+
+        # 1. Auto-heal: Backend crashed
+        if ($null -eq $backendProc -or $backendProc.HasExited) {
+            $code = if ($backendProc) { $backendProc.ExitCode } else { -1 }
+            Write-Host "`n[AUTO-HEAL] Backend caiu (código $code). Reiniciando APENAS o Backend em 2s..." -ForegroundColor Yellow
+            Start-Sleep -Seconds 2
+            $backendProc = Start-BackendProc
+            $lastBackendFp = Get-DirFingerprint $backendSrcDir @("*.py", "*.sql")
+            continue
+        }
+
+        # 2. Auto-heal: Frontend crashed
+        if ($null -eq $frontendProc -or $frontendProc.HasExited) {
+            $code = if ($frontendProc) { $frontendProc.ExitCode } else { -1 }
+            Write-Host "`n[AUTO-HEAL] Frontend caiu (código $code). Reiniciando APENAS o Frontend em 2s..." -ForegroundColor Yellow
+            Start-Sleep -Seconds 2
+            $frontendProc = Start-FrontendProc
+            $lastFrontendCfgFp = Get-FilesFingerprint $frontendConfigFiles
+            continue
+        }
+
+        # 3. Isolated Hot-Reload: Backend code changed (debounced 1.2s)
+        $curBackendFp = Get-DirFingerprint $backendSrcDir @("*.py", "*.sql")
+        if ($curBackendFp -ne $lastBackendFp) {
+            Start-Sleep -Milliseconds 1200
+            $lastBackendFp = Get-DirFingerprint $backendSrcDir @("*.py", "*.sql")
+            Write-Host "`n[HOT-RELOAD] Alteração em backend/src detectada — reiniciando APENAS o Backend..." -ForegroundColor Cyan
+            if ($backendProc -and -not $backendProc.HasExited) {
+                & taskkill /PID $backendProc.Id /T /F 2>$null | Out-Null
+            }
+            $backendProc = Start-BackendProc
+        }
+
+        # 4. Isolated Hot-Reload: Frontend config/package.json changed (src/** uses native Next.js HMR)
+        $curFrontendCfgFp = Get-FilesFingerprint $frontendConfigFiles
+        if ($curFrontendCfgFp -ne $lastFrontendCfgFp) {
+            Start-Sleep -Milliseconds 1200
+            $lastFrontendCfgFp = Get-FilesFingerprint $frontendConfigFiles
+            Write-Host "`n[HOT-RELOAD] Alteração em config do Frontend detectada — reiniciando APENAS o Frontend..." -ForegroundColor Cyan
+            if ($frontendProc -and -not $frontendProc.HasExited) {
+                & taskkill /PID $frontendProc.Id /T /F 2>$null | Out-Null
+            }
+            $frontendProc = Start-FrontendProc
+        }
+
+        # 5. Periodic Ollama health check (every 20s)
+        if (($tick % 20) -eq 0) {
+            if (-not (Test-Ollama)) {
+                $ollamaBin = Resolve-OllamaBin
+                if ($ollamaBin) {
+                    Write-Host "`n[AUTO-HEAL] Ollama ficou offline — reiniciando 'ollama serve'..." -ForegroundColor Yellow
+                    Start-Process -FilePath $ollamaBin -ArgumentList "serve" -WindowStyle Hidden
+                }
+            }
+        }
+    }
 } finally {
-    Pop-Location
     Write-Host "`nEncerrando serviços (Backend + Frontend)..." -ForegroundColor Yellow
-    & taskkill /PID $backendProc.Id /T /F 2>$null | Out-Null
+    if ($backendProc -and -not $backendProc.HasExited) {
+        & taskkill /PID $backendProc.Id /T /F 2>$null | Out-Null
+    }
+    if ($frontendProc -and -not $frontendProc.HasExited) {
+        & taskkill /PID $frontendProc.Id /T /F 2>$null | Out-Null
+    }
     Stop-PortTree 8000 "Backend FastAPI"
     Stop-PortTree 3000 "Frontend Next.js"
     Write-Host "Serviços encerrados com segurança." -ForegroundColor Green
