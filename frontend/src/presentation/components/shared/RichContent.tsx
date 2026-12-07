@@ -6,9 +6,16 @@ import { Fragment, useMemo } from "react";
 import katex from "katex";
 import { LatexContent } from "@/domain";
 
+const LIST_ITEM_RE = /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[\.\-–\)]|\d{1,2}\s*[\.\)]|[•●▪◦\-\*–])\s+(.+)$/;
+
 export function Formula({ tex, block = false }: { tex: string; block?: boolean }) {
   const html = useMemo(
-    () => katex.renderToString(tex, { throwOnError: false, displayMode: block, output: "htmlAndMathml" }),
+    () =>
+      katex.renderToString(tex, {
+        throwOnError: false,
+        displayMode: block,
+        output: "htmlAndMathml",
+      }),
     [tex, block]
   );
   return (
@@ -17,6 +24,31 @@ export function Formula({ tex, block = false }: { tex: string; block?: boolean }
       className={block ? "my-2 block overflow-x-auto text-center" : "inline-block align-baseline"}
       dangerouslySetInnerHTML={{ __html: html }}
     />
+  );
+}
+
+function InlineFormatting({ text }: { text: string }) {
+  // Split inline code (`...`) and bold (**...**)
+  const tokens = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
+  return (
+    <>
+      {tokens.map((part, idx) => {
+        if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+          return (
+            <code
+              key={idx}
+              className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.85em] text-indigo-800"
+            >
+              {part.slice(1, -1)}
+            </code>
+          );
+        }
+        if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+          return <strong key={idx}>{part.slice(2, -2)}</strong>;
+        }
+        return <Fragment key={idx}>{part}</Fragment>;
+      })}
+    </>
   );
 }
 
@@ -31,15 +63,7 @@ function Inline({ text }: { text: string }) {
     <>
       {segments.map((s, i) => {
         if (s.kind === "text") {
-          return (
-            <Fragment key={i}>
-              {s.value.split(/(\*\*[^*]+\*\*)/g).map((part, j) =>
-                part.startsWith("**") && part.endsWith("**") && part.length > 4
-                  ? <strong key={j}>{part.slice(2, -2)}</strong>
-                  : <Fragment key={j}>{part}</Fragment>
-              )}
-            </Fragment>
-          );
+          return <InlineFormatting key={i} text={s.value} />;
         }
         return <Formula key={i} tex={s.value} block={s.kind === "block"} />;
       })}
@@ -48,7 +72,12 @@ function Inline({ text }: { text: string }) {
 }
 
 const splitRow = (line: string) =>
-  line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
 
 function Table({ lines }: { lines: string[] }) {
   const [head = [], , ...rows] = lines.map(splitRow);
@@ -56,12 +85,22 @@ function Table({ lines }: { lines: string[] }) {
     <div className="my-2 overflow-x-auto rounded-xl border border-slate-200">
       <table className="w-full text-left text-sm">
         <thead className="bg-slate-50 text-slate-600">
-          <tr>{head.map((h, i) => <th key={i} className="px-3 py-2 font-semibold"><Inline text={h} /></th>)}</tr>
+          <tr>
+            {head.map((h, i) => (
+              <th key={i} className="px-3 py-2 font-semibold">
+                <Inline text={h} />
+              </th>
+            ))}
+          </tr>
         </thead>
         <tbody>
           {rows.map((r, i) => (
             <tr key={i} className="border-t border-slate-100">
-              {r.map((c, j) => <td key={j} className="px-3 py-2"><Inline text={c} /></td>)}
+              {r.map((c, j) => (
+                <td key={j} className="px-3 py-2">
+                  <Inline text={c} />
+                </td>
+              ))}
             </tr>
           ))}
         </tbody>
@@ -70,15 +109,95 @@ function Table({ lines }: { lines: string[] }) {
   );
 }
 
-/** Renders Markdown-lite (paragraphs, **bold**, pipe tables) with embedded KaTeX formulas. */
+function CodeBlock({ raw }: { raw: string }) {
+  const stripped = raw.replace(/^```[^\n]*\n?/, "").replace(/\n?```$/, "");
+  return (
+    <pre
+      data-testid="code-block"
+      className="my-2 overflow-x-auto rounded-xl bg-slate-900 px-3.5 py-3 font-mono text-xs leading-relaxed text-slate-100 shadow-inner"
+    >
+      <code>{stripped}</code>
+    </pre>
+  );
+}
+
+function TextBlocks({ chunk }: { chunk: string }) {
+  const blocks = chunk.split(/\n\s*\n/).filter((b) => b.trim());
+  return (
+    <>
+      {blocks.map((block, bIdx) => {
+        const lines = block
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (lines.length >= 2 && lines.every((l) => l.startsWith("|"))) {
+          return <Table key={bIdx} lines={lines} />;
+        }
+
+        // Render structured sub-blocks (prose lines vs Roman/numbered/bullet list items)
+        const elements: Array<
+          | { kind: "prose"; text: string }
+          | { kind: "list"; items: Array<{ marker: string; body: string }> }
+        > = [];
+
+        for (const line of lines) {
+          const lm = LIST_ITEM_RE.exec(line);
+          if (lm) {
+            const last = elements[elements.length - 1];
+            const item = { marker: lm[1]!, body: lm[2]! };
+            if (last && last.kind === "list") {
+              last.items.push(item);
+            } else {
+              elements.push({ kind: "list", items: [item] });
+            }
+          } else {
+            const last = elements[elements.length - 1];
+            if (last && last.kind === "prose") {
+              last.text = `${last.text} ${line}`;
+            } else {
+              elements.push({ kind: "prose", text: line });
+            }
+          }
+        }
+
+        return (
+          <Fragment key={bIdx}>
+            {elements.map((el, eIdx) =>
+              el.kind === "list" ? (
+                <ul key={eIdx} className="space-y-1.5 pl-1">
+                  {el.items.map((it, iIdx) => (
+                    <li key={iIdx} className="flex gap-2">
+                      <span className="shrink-0 font-semibold text-indigo-700">{it.marker}</span>
+                      <span>
+                        <Inline text={it.body} />
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p key={eIdx} className="leading-relaxed">
+                  <Inline text={el.text} />
+                </p>
+              )
+            )}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+}
+
+/** Renders Markdown-lite (paragraphs, code fences, structured lists, **bold**, pipe tables) + KaTeX. */
 export function RichContent({ text, className = "" }: { text: string; className?: string }) {
-  const blocks = text.split(/\n\s*\n/);
+  const parts = text.split(/(```[\s\S]*?```)/g);
   return (
     <div className={`space-y-2 leading-relaxed ${className}`}>
-      {blocks.map((block, i) => {
-        const lines = block.split("\n").filter((l) => l.trim());
-        if (lines.length >= 2 && lines.every((l) => l.trim().startsWith("|"))) return <Table key={i} lines={lines} />;
-        return <p key={i} className="whitespace-pre-line"><Inline text={block} /></p>;
+      {parts.map((part, idx) => {
+        if (!part.trim()) return null;
+        if (part.startsWith("```") && part.endsWith("```")) {
+          return <CodeBlock key={idx} raw={part} />;
+        }
+        return <TextBlocks key={idx} chunk={part} />;
       })}
     </div>
   );

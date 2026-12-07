@@ -10,12 +10,36 @@ type QuestionImage = ExamQuestion["images"][number];
 
 export function QuestionBody({ question, revealAnswer = false }: { question: ExamQuestion; revealAnswer?: boolean }) {
   const [zoomed, setZoomed] = useState<QuestionImage | null>(null);
+  const isLongAssoc = (question.associatedText?.length ?? 0) > 520;
+  const [assocExpanded, setAssocExpanded] = useState(!isLongAssoc);
 
   return (
     <div className="space-y-3 text-sm text-slate-800">
       {question.associatedText && (
-        <div className="rounded-2xl bg-slate-50 p-3 text-slate-700">
-          <RichContent text={question.associatedText} />
+        <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-3 text-slate-700">
+          {isLongAssoc ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-slate-600">
+                  Texto associado ({question.associatedText.length} caracteres)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAssocExpanded((v) => !v)}
+                  className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 ring-1 ring-slate-200 hover:bg-indigo-50"
+                >
+                  {assocExpanded ? "Recolher texto" : "Expandir texto"}
+                </button>
+              </div>
+              {assocExpanded ? (
+                <RichContent text={question.associatedText} />
+              ) : (
+                <p className="line-clamp-3 text-xs text-slate-600">{question.associatedText}</p>
+              )}
+            </div>
+          ) : (
+            <RichContent text={question.associatedText} />
+          )}
         </div>
       )}
       <RichContent text={question.statement.raw} className="font-medium" />

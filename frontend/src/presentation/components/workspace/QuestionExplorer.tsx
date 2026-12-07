@@ -114,21 +114,24 @@ function groupMatches(matches: readonly QuestionMatch[], mode: "exam" | "axis"):
 export function QuestionExplorer({ matches, loading, ...p }: QuestionExplorerProps) {
   const [mode, setMode] = useState<ExplorerViewMode>("exam");
   const [query, setQuery] = useState("");
+  const [onlyWithAnswer, setOnlyWithAnswer] = useState(false);
   const [page, setPage] = useState(1);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return matches;
-    return matches.filter(
-      (m) =>
+    return matches.filter((m) => {
+      if (onlyWithAnswer && !m.question.answer) return false;
+      if (!q) return true;
+      return (
         m.question.statement.raw.toLowerCase().includes(q) ||
         m.question.board.toLowerCase().includes(q) ||
         m.question.organ.toLowerCase().includes(q) ||
         m.question.discipline.toLowerCase().includes(q) ||
         m.question.id.toLowerCase().includes(q)
-    );
-  }, [matches, query]);
+      );
+    });
+  }, [matches, query, onlyWithAnswer]);
 
   const groups = useMemo(
     () => (mode === "list" ? [] : groupMatches(filtered, mode)),
@@ -208,7 +211,22 @@ export function QuestionExplorer({ matches, loading, ...p }: QuestionExplorerPro
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={onlyWithAnswer}
+            onClick={() => {
+              setOnlyWithAnswer((v) => !v);
+              setPage(1);
+            }}
+            className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
+              onlyWithAnswer
+                ? "bg-emerald-100 text-emerald-800 ring-1 ring-emerald-300"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+            }`}
+          >
+            Somente com gabarito
+          </button>
           <input
             type="search"
             aria-label="Buscar no banco de questões"
