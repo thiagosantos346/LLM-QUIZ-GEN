@@ -309,10 +309,45 @@ class AutoMatchDocumentsUseCase:
         self._classifier = classifier or PdfRoleClassifierService()
         self._heuristic = heuristic_matcher or ExamAnswerKeyMatcherService()
 
-    def execute(self) -> AutoMatchReport:
-        docs = self._repo.list_documents()
-        orphan_exams = [d for d in docs if d.pair_id is None and d.detected_kind == "EXAM"]
-        orphan_keys = [d for d in docs if d.pair_id is None and d.detected_kind == "ANSWER_KEY"]
+    def execute(self, *, rematch_unconfirmed: bool = True) -> AutoMatchReport:
+        if rematch_unconfirmed:
+            docs_by_id = {d.id: d for d in self._repo.list_documents()}
+            for existing_pair in self._repo.list_pairs():
+                if existing_pair.is_confirmed:
+                    continue
+                ex_doc = docs_by_id.get(existing_pair.exam_doc_id)
+                ak_doc = (
+                    docs_by_id.get(existing_pair.answer_key_doc_id)
+                    if existing_pair.answer_key_doc_id
+                    else None
+                )
+                if (ex_doc and ex_doc.status == "EXTRACTED") or (
+                    ak_doc and ak_doc.status == "EXTRACTED"
+                ):
+                    continue
+                for doc in (ex_doc, ak_doc):
+                    if doc is not None:
+                        self._repo.save_document(replace(doc, pair_id=None, status="UPLOADED"))
+                self._repo.delete_pair(existing_pair.id)
+
+        # Re-classify unmatched documents with the latest classifier rules
+        refreshed_docs: list[StoredPdfDocument] = []
+        for doc in self._repo.list_documents():
+            if doc.pair_id is None:
+                new_kind = _map_role_to_kind(
+                    self._classifier.classify(doc.filename, doc.extracted_header_summary)
+                )
+                if new_kind != doc.detected_kind:
+                    doc = replace(doc, detected_kind=new_kind)
+                    self._repo.save_document(doc)
+            refreshed_docs.append(doc)
+
+        orphan_exams = [
+            d for d in refreshed_docs if d.pair_id is None and d.detected_kind == "EXAM"
+        ]
+        orphan_keys = [
+            d for d in refreshed_docs if d.pair_id is None and d.detected_kind == "ANSWER_KEY"
+        ]
 
         if not orphan_exams or not orphan_keys:
             return AutoMatchReport(
@@ -321,7 +356,7 @@ class AutoMatchDocumentsUseCase:
                 remaining_orphan_keys=len(orphan_keys),
             )
 
-        # 1. Heuristic affinity table
+        # 1. Heuristic affinity table (keep unclamped raw score for accurate ranking!)
         exam_sigs: dict[str, ExamSignature] = {
             e.id: self._classifier.extract_signature(e.filename, e.extracted_header_summary)
             for e in orphan_exams
@@ -331,38 +366,66 @@ class AutoMatchDocumentsUseCase:
             for k in orphan_keys
         }
 
-        candidates: dict[tuple[str, str], tuple[float, str]] = {}
+        # (exam_id, key_id) -> (raw_rank_score, display_confidence, reason)
+        candidates: dict[tuple[str, str], tuple[float, float, str]] = {}
+        exact_matched_exams: set[str] = set()
+        exact_matched_keys: set[str] = set()
+
         for ex in orphan_exams:
             for key in orphan_keys:
                 h_score = self._heuristic.score_affinity(exam_sigs[ex.id], key_sigs[key.id])
-                if h_score >= 3.0:
-                    norm_conf = min(0.95, round(h_score / 10.0, 2))
+                if h_score >= 40.0:
+                    norm_conf = 0.99 if h_score >= 50.0 else 0.96
+                    label = (
+                        "Slug de concurso idêntico"
+                        if h_score >= 50.0
+                        else "Nome-base idêntico"
+                    )
                     candidates[(ex.id, key.id)] = (
+                        h_score,
+                        norm_conf,
+                        f"{label} (afinidade {h_score:.1f})",
+                    )
+                    exact_matched_exams.add(ex.id)
+                    exact_matched_keys.add(key.id)
+                elif h_score >= 4.0:
+                    norm_conf = min(0.94, round(0.45 + (h_score / 30.0), 2))
+                    candidates[(ex.id, key.id)] = (
+                        h_score,
                         norm_conf,
                         f"Heurística determinística (afinidade {h_score:.1f})",
                     )
 
-        # 2. LLM-assisted header matching
+        # 2. LLM-assisted header matching ONLY for ambiguous/unslugged orphans
         if self._llm is not None:
-            for suggestion in self._llm.suggest_pairs(orphan_exams, orphan_keys):
-                if suggestion.confidence_score < 0.65:
-                    continue
-                pair_key = (suggestion.exam_doc_id, suggestion.answer_key_doc_id)
-                if pair_key in candidates:
-                    prev_conf, prev_reason = candidates[pair_key]
-                    boosted = min(1.0, round(max(prev_conf, suggestion.confidence_score) + 0.05, 2))
-                    candidates[pair_key] = (
-                        boosted,
-                        f"Consenso Heurística + LLM: {suggestion.match_reason} ({prev_reason})",
-                    )
-                else:
-                    candidates[pair_key] = (
-                        round(suggestion.confidence_score, 2),
-                        f"LLM: {suggestion.match_reason}",
-                    )
+            llm_exams = [e for e in orphan_exams if e.id not in exact_matched_exams]
+            llm_keys = [k for k in orphan_keys if k.id not in exact_matched_keys]
+            if llm_exams and llm_keys:
+                for suggestion in self._llm.suggest_pairs(llm_exams, llm_keys):
+                    if suggestion.confidence_score < 0.65:
+                        continue
+                    pair_key = (suggestion.exam_doc_id, suggestion.answer_key_doc_id)
+                    if pair_key in candidates:
+                        prev_raw, prev_conf, prev_reason = candidates[pair_key]
+                        boosted = min(
+                            1.0, round(max(prev_conf, suggestion.confidence_score) + 0.05, 2)
+                        )
+                        candidates[pair_key] = (
+                            prev_raw + 3.0,
+                            boosted,
+                            f"Consenso Heurística + LLM: {suggestion.match_reason} ({prev_reason})",
+                        )
+                    else:
+                        candidates[pair_key] = (
+                            suggestion.confidence_score * 15.0,
+                            round(suggestion.confidence_score, 2),
+                            f"LLM: {suggestion.match_reason}",
+                        )
 
-        # 3. Greedy 1:1 assignment by highest confidence
-        ranked = sorted(candidates.items(), key=lambda item: item[1][0], reverse=True)
+        # 3. Greedy 1:1 assignment by UNCLAMPED raw_rank_score (then confidence)
+        ranked = sorted(
+            candidates.items(), key=lambda item: (item[1][0], item[1][1]), reverse=True
+        )
         used_exams: set[str] = set()
         used_keys: set[str] = set()
         exam_by_id = {e.id: e for e in orphan_exams}
@@ -370,7 +433,7 @@ class AutoMatchDocumentsUseCase:
         created: list[ExamAnswerPair] = []
         now = datetime.now(UTC).isoformat()
 
-        for (ex_id, ak_id), (conf, reason) in ranked:
+        for (ex_id, ak_id), (_raw, conf, reason) in ranked:
             if ex_id in used_exams or ak_id in used_keys:
                 continue
             used_exams.add(ex_id)

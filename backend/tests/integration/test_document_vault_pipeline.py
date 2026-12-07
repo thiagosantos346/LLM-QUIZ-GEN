@@ -231,3 +231,65 @@ def test_phase1_and_2_manual_pairing_replace_and_delete_document(tmp_path: Path)
     assert len(listing["orphan_exams"]) == 1
     assert listing["orphan_exams"][0]["id"] == exam_doc["id"]
     assert listing["orphan_exams"][0]["status"] == "UPLOADED"
+
+
+def test_automatch_matches_same_organ_pci_slugs_without_cross_pairing(tmp_path: Path) -> None:
+    container = build_container(
+        db_path=tmp_path / "vault_slugs.db",
+        assets_dir=tmp_path / "assets",
+        chroma_dir=tmp_path / "chroma",
+        documents_dir=tmp_path / "docs",
+    )
+    client = TestClient(create_app(container))
+
+    exam_pdf = _sample_categorized_exam_pdf()
+    key_pdf = _sample_answer_key_pdf()
+    files = [
+        (
+            "files",
+            (
+                "auditor-tce-pa-administracao-fgv-2024___auditor_administracao.pdf",
+                exam_pdf,
+                "application/pdf",
+            ),
+        ),
+        (
+            "files",
+            (
+                "auditor-tce-pa-ciencia-de-dados-fgv-2024___auditor_ciencia_de_dados.pdf",
+                exam_pdf,
+                "application/pdf",
+            ),
+        ),
+        (
+            "files",
+            (
+                "auditor-tce-pa-ciencia-de-dados-fgv-2024___gabarito.pdf",
+                key_pdf,
+                "application/pdf",
+            ),
+        ),
+        (
+            "files",
+            (
+                "auditor-tce-pa-administracao-fgv-2024___gabarito.pdf",
+                key_pdf,
+                "application/pdf",
+            ),
+        ),
+    ]
+    up = client.post("/api/v1/documents/upload", files=files)
+    assert up.status_code == 201
+
+    match_resp = client.post("/api/v1/documents/auto-match")
+    assert match_resp.status_code == 200
+    body = match_resp.json()
+    assert len(body["created_pairs"]) == 2
+    assert body["remaining_orphan_exams"] == 0
+    assert body["remaining_orphan_keys"] == 0
+
+    listing = client.get("/api/v1/documents").json()
+    for pair in listing["pairs"]:
+        e_slug = pair["exam_document"]["filename"].split("___")[0]
+        k_slug = pair["answer_key_document"]["filename"].split("___")[0]
+        assert e_slug == k_slug
