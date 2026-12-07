@@ -181,11 +181,8 @@ def build_container(
     rag_index = IndexQuestionsForRagUseCase(q_repo, embedder, vector_store, lexical_search)
     rag_match = MapSyllabusToQuestionsUseCase(q_repo, embedder, vector_store, lexical_search)
     rag_recommend = RecommendStudyPyramidUseCase(rag_match)
-    if q_repo.list_all():
-        try:
-            rag_index.execute()
-        except Exception as exc:
-            logger.warning("Startup RAG reindex skipped (external service unavailable): %s", exc)
+    # Warm only the fast in-memory BM25 index on boot; Chroma vectors are already persisted on disk.
+    rag_index.warm_lexical_index()
 
     extract_pdf_uc = ExtractExamFromPdfUseCase(
         pdf_parser=DoclingPdfParserAdapter(),

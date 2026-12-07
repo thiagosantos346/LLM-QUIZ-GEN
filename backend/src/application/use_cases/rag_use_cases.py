@@ -121,6 +121,19 @@ class IndexQuestionsForRagUseCase:
             embedding_model=self._embeddings.model_name,
         )
 
+    def warm_lexical_index(self) -> int:
+        """Fast in-memory BM25 warmup on boot without re-embedding persisted Chroma vectors."""
+        all_questions = self._questions.list_all()
+        if not all_questions:
+            self._lexical.index_documents([], [])
+            return 0
+        unique_by_uid = list({q.uid: q for q in all_questions}.values())
+        self._lexical.index_documents(
+            [q.uid for q in unique_by_uid],
+            [build_semantic_document(q) for q in unique_by_uid],
+        )
+        return len(unique_by_uid)
+
     def status(self) -> IndexSyncStatus:
         total = len(self._questions.list_all())
         indexed = self._vectors.count()

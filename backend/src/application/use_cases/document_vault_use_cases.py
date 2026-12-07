@@ -757,7 +757,10 @@ class ExtractPairQuestionsUseCase:
             )
 
         self._questions.save_many(filtered)
-        self._rag_index.index_subset(filtered)
+        try:
+            self._rag_index.index_subset(filtered)
+        except Exception:
+            self._rag_index.warm_lexical_index()
 
         # RAG syllabus labeling against selected or active PublicNotice
         labeled_count = 0
@@ -765,7 +768,10 @@ class ExtractPairQuestionsUseCase:
         if target_notice is not None and filtered:
             topics = _flatten_notice_topics(target_notice.get("extracted_nodes", []))
             if topics:
-                matches = self._rag_match.execute(topics=topics)
+                try:
+                    matches = self._rag_match.execute(topics=topics)
+                except Exception:
+                    matches = []
                 match_by_uid = {m.question_uid: m for m in matches}
                 updated_labeled: list[ExtractedQuestion] = []
                 for q in filtered:
