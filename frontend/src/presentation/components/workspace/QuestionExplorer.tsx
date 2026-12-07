@@ -36,6 +36,14 @@ function Card({
       }`}
     >
       <header className="flex flex-wrap items-center gap-2 text-xs">
+        <code
+          data-testid={`question-uid-${q.id}`}
+          title="ID único da questão (clique para copiar)"
+          onClick={() => void navigator.clipboard?.writeText(q.id)}
+          className="cursor-pointer rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-100 hover:bg-indigo-700"
+        >
+          {q.id}
+        </code>
         <span className="rounded-full bg-indigo-100 px-2.5 py-1 font-semibold text-indigo-700">{q.board}</span>
         <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">{q.year}</span>
         <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">
