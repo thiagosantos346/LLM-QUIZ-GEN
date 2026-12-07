@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import cast
@@ -11,6 +12,7 @@ from src.domain import (
     DocumentKind,
     DocumentStatus,
     ExamAnswerPair,
+    ExamCategorySection,
     IDocumentVaultRepository,
     StoredPdfDocument,
 )
@@ -82,19 +84,38 @@ class SqliteDocumentVaultRepository(IDocumentVaultRepository):
         return cur.rowcount > 0
 
     def save_pair(self, pair: ExamAnswerPair) -> None:
+        categories_json = (
+            json.dumps(
+                [
+                    {
+                        "name": c.name,
+                        "start_question": c.start_question,
+                        "end_question": c.end_question,
+                        "question_count": c.question_count,
+                    }
+                    for c in pair.inspected_categories
+                ],
+                ensure_ascii=False,
+            )
+            if pair.inspected_categories is not None
+            else None
+        )
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO exam_answer_pairs (
                   id, exam_doc_id, answer_key_doc_id, confidence_score,
-                  match_reason, is_confirmed, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                  match_reason, is_confirmed, created_at,
+                  categories_json, categories_inspected_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                   exam_doc_id = excluded.exam_doc_id,
                   answer_key_doc_id = excluded.answer_key_doc_id,
                   confidence_score = excluded.confidence_score,
                   match_reason = excluded.match_reason,
-                  is_confirmed = excluded.is_confirmed
+                  is_confirmed = excluded.is_confirmed,
+                  categories_json = excluded.categories_json,
+                  categories_inspected_at = excluded.categories_inspected_at
                 """,
                 (
                     pair.id,
@@ -104,6 +125,8 @@ class SqliteDocumentVaultRepository(IDocumentVaultRepository):
                     pair.match_reason,
                     1 if pair.is_confirmed else 0,
                     pair.created_at,
+                    categories_json,
+                    pair.categories_inspected_at,
                 ),
             )
 
@@ -150,6 +173,30 @@ class SqliteDocumentVaultRepository(IDocumentVaultRepository):
         )
 
     def _row_to_pair(self, row: sqlite3.Row) -> ExamAnswerPair:
+        col_names = set(row.keys())
+        raw_cats = row["categories_json"] if "categories_json" in col_names else None
+        inspected: tuple[ExamCategorySection, ...] | None = None
+        if raw_cats:
+            try:
+                parsed = json.loads(str(raw_cats))
+                if isinstance(parsed, list):
+                    inspected = tuple(
+                        ExamCategorySection(
+                            name=str(item["name"]),
+                            start_question=int(item["start_question"]),
+                            end_question=int(item["end_question"]),
+                            question_count=int(item["question_count"]),
+                        )
+                        for item in parsed
+                        if isinstance(item, dict) and "name" in item
+                    )
+            except (ValueError, KeyError, TypeError):
+                inspected = None
+        inspected_at = (
+            str(row["categories_inspected_at"])
+            if "categories_inspected_at" in col_names and row["categories_inspected_at"]
+            else None
+        )
         return ExamAnswerPair(
             id=str(row["id"]),
             exam_doc_id=str(row["exam_doc_id"]),
@@ -158,4 +205,6 @@ class SqliteDocumentVaultRepository(IDocumentVaultRepository):
             match_reason=str(row["match_reason"]),
             is_confirmed=bool(row["is_confirmed"]),
             created_at=str(row["created_at"]),
+            inspected_categories=inspected,
+            categories_inspected_at=inspected_at,
         )

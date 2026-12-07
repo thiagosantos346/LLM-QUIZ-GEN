@@ -28,6 +28,16 @@ class StoredPdfDocument:
 
 
 @dataclass(frozen=True)
+class ExamCategorySection:
+    """Detected internal exam section with its question number range."""
+
+    name: str
+    start_question: int
+    end_question: int
+    question_count: int
+
+
+@dataclass(frozen=True)
 class ExamAnswerPair:
     """Link between an exam PDF document and an optional answer-key PDF document."""
 
@@ -38,16 +48,8 @@ class ExamAnswerPair:
     match_reason: str
     is_confirmed: bool
     created_at: str
-
-
-@dataclass(frozen=True)
-class ExamCategorySection:
-    """Detected internal exam section with its question number range."""
-
-    name: str
-    start_question: int
-    end_question: int
-    question_count: int
+    inspected_categories: tuple[ExamCategorySection, ...] | None = None
+    categories_inspected_at: str | None = None
 
 
 @dataclass(frozen=True)

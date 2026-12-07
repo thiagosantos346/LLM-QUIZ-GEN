@@ -293,3 +293,56 @@ def test_automatch_matches_same_organ_pci_slugs_without_cross_pairing(tmp_path: 
         e_slug = pair["exam_document"]["filename"].split("___")[0]
         k_slug = pair["answer_key_document"]["filename"].split("___")[0]
         assert e_slug == k_slug
+
+
+def test_category_inspection_persists_supports_batch_pending_and_force_redo(tmp_path: Path) -> None:
+    container = build_container(
+        db_path=tmp_path / "vault_inspect.db",
+        assets_dir=tmp_path / "assets",
+        chroma_dir=tmp_path / "chroma",
+        documents_dir=tmp_path / "docs",
+    )
+    client = TestClient(create_app(container))
+
+    exam_pdf = _sample_categorized_exam_pdf()
+    key_pdf = _sample_answer_key_pdf()
+    up = client.post(
+        "/api/v1/documents/upload",
+        files=[
+            ("files", ("conc-a-fgv-2024___prova.pdf", exam_pdf, "application/pdf")),
+            ("files", ("conc-a-fgv-2024___gabarito.pdf", key_pdf, "application/pdf")),
+            ("files", ("conc-b-fgv-2024___prova.pdf", exam_pdf, "application/pdf")),
+            ("files", ("conc-b-fgv-2024___gabarito.pdf", key_pdf, "application/pdf")),
+        ],
+    )
+    assert up.status_code == 201
+    match = client.post("/api/v1/documents/auto-match")
+    assert match.status_code == 200
+    pair_ids = [p["id"] for p in match.json()["created_pairs"]]
+    assert len(pair_ids) == 2
+
+    # Initially neither pair is inspected
+    listing0 = client.get("/api/v1/documents").json()
+    assert all(p["categories_inspected_at"] is None for p in listing0["pairs"])
+
+    # Inspect only the first pair
+    first_cats = client.get(f"/api/v1/documents/pairs/{pair_ids[0]}/categories")
+    assert first_cats.status_code == 200
+    assert len(first_cats.json()) >= 2
+
+    listing1 = client.get("/api/v1/documents").json()
+    by_id1 = {p["id"]: p for p in listing1["pairs"]}
+    assert by_id1[pair_ids[0]]["categories_inspected_at"] is not None
+    assert len(by_id1[pair_ids[0]]["inspected_categories"]) >= 2
+    assert by_id1[pair_ids[1]]["categories_inspected_at"] is None
+
+    # Batch inspect pending should inspect ONLY the second pair
+    batch = client.post("/api/v1/documents/pairs/inspect-pending")
+    assert batch.status_code == 200
+    assert batch.json()["inspected_count"] == 1
+    assert pair_ids[1] in batch.json()["results"]
+
+    # Force redo on the first pair succeeds and keeps persisted categories
+    redo = client.get(f"/api/v1/documents/pairs/{pair_ids[0]}/categories", params={"force": "true"})
+    assert redo.status_code == 200
+    assert len(redo.json()) >= 2

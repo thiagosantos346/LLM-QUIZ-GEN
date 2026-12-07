@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import type { PublicNotice } from "@/domain";
 import type {
   DocumentVaultListDto,
+  ExamAnswerPairDto,
   ExamCategorySectionDto,
   StoredPdfDocumentDto,
   UploadPoolFailure,
@@ -52,16 +53,46 @@ export function DocumentVaultTab({
     {}
   );
   const [noticeByPair, setNoticeByPair] = useState<Record<string, string>>({});
+  const [inspectingPairIds, setInspectingPairIds] = useState<Record<string, boolean>>({});
+  const [batchInspectProgress, setBatchInspectProgress] = useState<{
+    readonly completed: number;
+    readonly total: number;
+    readonly failed: number;
+    readonly currentFile: string;
+    readonly percent: number;
+  } | null>(null);
+
+  const hydrateFromListing = (listing: DocumentVaultListDto) => {
+    setData(listing);
+    setCategoriesByPair((prev) => {
+      const next = { ...prev };
+      for (const pair of listing.pairs) {
+        if (pair.inspected_categories && pair.categories_inspected_at) {
+          next[pair.id] = pair.inspected_categories;
+        }
+      }
+      return next;
+    });
+    setSelectedCatsByPair((prev) => {
+      const next = { ...prev };
+      for (const pair of listing.pairs) {
+        if (pair.inspected_categories && pair.categories_inspected_at && !next[pair.id]) {
+          next[pair.id] = pair.inspected_categories.map((c) => c.name);
+        }
+      }
+      return next;
+    });
+  };
 
   const reload = async () => {
     const listing = await vault.listDocuments();
-    setData(listing);
+    hydrateFromListing(listing);
   };
 
   useEffect(() => {
     let cancelled = false;
     void vault.listDocuments().then((listing) => {
-      if (!cancelled) setData(listing);
+      if (!cancelled) hydrateFromListing(listing);
     });
     return () => {
       cancelled = true;
@@ -179,19 +210,89 @@ export function DocumentVaultTab({
     }
   };
 
-  const handleInspectCategories = async (pairId: string) => {
-    setBusy(true);
+  const handleInspectCategories = async (pairId: string, force = false) => {
+    setInspectingPairIds((prev) => ({ ...prev, [pairId]: true }));
     setError(null);
     try {
-      const cats = await vault.inspectCategories(pairId);
+      const cats = await vault.inspectCategories(pairId, { force });
       setCategoriesByPair((prev) => ({ ...prev, [pairId]: cats }));
       setSelectedCatsByPair((prev) => ({ ...prev, [pairId]: cats.map((c) => c.name) }));
+      await reload();
+      if (force) {
+        onNotify?.("success", `Inspeção de categorias refeita (${cats.length} categoria(s)).`);
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Falha ao detectar categorias internas.";
       setError(msg);
       onNotify?.("error", msg);
     } finally {
+      setInspectingPairIds((prev) => {
+        const next = { ...prev };
+        delete next[pairId];
+        return next;
+      });
+    }
+  };
+
+  const handleInspectBatch = async (targets: readonly ExamAnswerPairDto[], force = false) => {
+    if (targets.length === 0) return;
+    setBusy(true);
+    setError(null);
+    const concurrency = Math.min(3, targets.length);
+    let cursor = 0;
+    let completed = 0;
+    let failed = 0;
+    setBatchInspectProgress({
+      completed: 0,
+      total: targets.length,
+      failed: 0,
+      currentFile: targets[0]?.exam_document?.filename ?? targets[0]?.exam_doc_id ?? "",
+      percent: 0,
+    });
+
+    const worker = async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= targets.length) return;
+        const pair = targets[idx]!;
+        const label = pair.exam_document?.filename ?? pair.exam_doc_id;
+        setInspectingPairIds((prev) => ({ ...prev, [pair.id]: true }));
+        try {
+          const cats = await vault.inspectCategories(pair.id, { force });
+          setCategoriesByPair((prev) => ({ ...prev, [pair.id]: cats }));
+          setSelectedCatsByPair((prev) => ({ ...prev, [pair.id]: cats.map((c) => c.name) }));
+        } catch {
+          failed += 1;
+        } finally {
+          setInspectingPairIds((prev) => {
+            const next = { ...prev };
+            delete next[pair.id];
+            return next;
+          });
+          completed += 1;
+          setBatchInspectProgress({
+            completed,
+            total: targets.length,
+            failed,
+            currentFile: label,
+            percent: Math.round((completed / targets.length) * 100),
+          });
+        }
+      }
+    };
+
+    try {
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      await reload();
+      const ok = targets.length - failed;
+      onNotify?.(
+        failed > 0 ? "error" : "success",
+        `${force ? "Reinspeção" : "Inspeção"} em lote concluída: ${ok} de ${targets.length} par(es)${failed > 0 ? ` (${failed} falha(s))` : ""}.`
+      );
+    } finally {
       setBusy(false);
+      setBatchInspectProgress(null);
     }
   };
 
@@ -352,119 +453,257 @@ export function DocumentVaultTab({
         ))}
       </div>
 
-      {subTab === "pairs" && (
-        <div className="space-y-3">
-          {data.pairs.length === 0 ? (
-            <p className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500 ring-1 ring-slate-200">
-              Nenhum par pronto ainda. Envie PDFs e clique em &ldquo;Auto-Parear com IA&rdquo; ou
-              pareie manualmente na aba Provas Órfãs.
-            </p>
-          ) : (
-            data.pairs.map((pair) => {
-              const cats = categoriesByPair[pair.id];
-              const selectedCats = selectedCatsByPair[pair.id] ?? [];
-              return (
-                <article
-                  key={pair.id}
-                  className="space-y-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-1 text-xs">
-                      <p className="font-bold text-slate-900">
-                        Prova: {pair.exam_document?.filename ?? pair.exam_doc_id}
-                      </p>
-                      <p className="text-slate-600">
-                        Gabarito:{" "}
-                        {pair.answer_key_document?.filename ?? "Sem gabarito (extração direta)"}
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        Confiança: {Math.round(pair.confidence_score * 100)}% · {pair.match_reason}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleInspectCategories(pair.id)}
-                        className="rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100"
-                      >
-                        Inspecionar Categorias
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void vault.deletePair(pair.id).then(reload)}
-                        className="rounded-full px-3 py-1.5 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
-                      >
-                        Desfazer Par
-                      </button>
-                    </div>
+      {subTab === "pairs" && (() => {
+        const isPairInspected = (pair: ExamAnswerPairDto): boolean =>
+          Boolean(pair.categories_inspected_at || categoriesByPair[pair.id]);
+        const pendingPairs = data.pairs.filter((p) => !isPairInspected(p));
+        const inspectedPairs = data.pairs.filter((p) => isPairInspected(p));
+
+        const renderPairCard = (pair: ExamAnswerPairDto, inspected: boolean) => {
+          const cats = categoriesByPair[pair.id] ?? pair.inspected_categories ?? undefined;
+          const selectedCats = selectedCatsByPair[pair.id] ?? [];
+          const isInspecting = Boolean(inspectingPairIds[pair.id]);
+          const isExtracted = pair.exam_document?.status === "EXTRACTED";
+
+          return (
+            <article
+              key={pair.id}
+              data-inspected={inspected ? "true" : "false"}
+              className={`space-y-3 rounded-2xl p-4 shadow-sm ring-1 ${
+                inspected ? "bg-slate-50/70 ring-emerald-200/80" : "bg-white ring-slate-200"
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-bold text-slate-900">
+                      Prova: {pair.exam_document?.filename ?? pair.exam_doc_id}
+                    </p>
+                    {inspected && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                        <MaterialIcon name="check_circle" className="text-xs" />
+                        Inspecionado
+                      </span>
+                    )}
+                    {isExtracted && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                        Extraído
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-slate-600">
+                    Gabarito:{" "}
+                    {pair.answer_key_document?.filename ?? "Sem gabarito (extração direta)"}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Confiança: {Math.round(pair.confidence_score * 100)}% · {pair.match_reason}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {inspected ? (
+                    <button
+                      type="button"
+                      disabled={busy || isInspecting}
+                      onClick={() => void handleInspectCategories(pair.id, true)}
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      <MaterialIcon name="refresh" className="text-sm" />
+                      {isInspecting ? "Refazendo…" : "Refazer Inspeção"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy || isInspecting}
+                      onClick={() => void handleInspectCategories(pair.id, false)}
+                      className="rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 disabled:opacity-50"
+                    >
+                      {isInspecting ? "Inspecionando…" : "Inspecionar Categorias"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy || isInspecting}
+                    onClick={() => void vault.deletePair(pair.id).then(reload)}
+                    className="rounded-full px-3 py-1.5 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Desfazer Par
+                  </button>
+                </div>
+              </div>
+
+              {cats && (
+                <div className="space-y-3 rounded-2xl bg-white p-3 ring-1 ring-slate-200">
+                  <p className="text-xs font-semibold text-slate-700">
+                    Selecione as categorias da prova para extrair:
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {cats.map((c) => {
+                      const checked = selectedCats.includes(c.name);
+                      return (
+                        <label
+                          key={c.name}
+                          className={`flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs ring-1 ${
+                            checked
+                              ? "bg-indigo-100 font-semibold text-indigo-900 ring-indigo-300"
+                              : "bg-white text-slate-600 ring-slate-200"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleCategory(pair.id, c.name)}
+                          />
+                          <span>
+                            {c.name} (Q{c.start_question}–Q{c.end_question})
+                          </span>
+                        </label>
+                      );
+                    })}
                   </div>
 
-                  {cats && (
-                    <div className="space-y-3 rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
-                      <p className="text-xs font-semibold text-slate-700">
-                        Selecione as categorias da prova para extrair:
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {cats.map((c) => {
-                          const checked = selectedCats.includes(c.name);
-                          return (
-                            <label
-                              key={c.name}
-                              className={`flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs ring-1 ${
-                                checked
-                                  ? "bg-indigo-100 font-semibold text-indigo-900 ring-indigo-300"
-                                  : "bg-white text-slate-600 ring-slate-200"
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleCategory(pair.id, c.name)}
-                              />
-                              <span>
-                                {c.name} (Q{c.start_question}–Q{c.end_question})
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {notices.length > 0 && (
+                      <select
+                        aria-label={`Edital de rotulagem para ${pair.id}`}
+                        value={noticeByPair[pair.id] ?? notices[0]?.id ?? ""}
+                        onChange={(e) =>
+                          setNoticeByPair((prev) => ({ ...prev, [pair.id]: e.target.value }))
+                        }
+                        className="rounded-xl bg-white px-3 py-1.5 text-xs ring-1 ring-slate-200"
+                      >
+                        {notices.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            Rotular no Edital: {n.title}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy || selectedCats.length === 0}
+                      onClick={() => void handleExtractPair(pair.id)}
+                      className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      Extrair Selecionadas ({selectedCats.length})
+                    </button>
+                  </div>
+                </div>
+              )}
+            </article>
+          );
+        };
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {notices.length > 0 && (
-                          <select
-                            aria-label={`Edital de rotulagem para ${pair.id}`}
-                            value={noticeByPair[pair.id] ?? notices[0]?.id ?? ""}
-                            onChange={(e) =>
-                              setNoticeByPair((prev) => ({ ...prev, [pair.id]: e.target.value }))
-                            }
-                            className="rounded-xl bg-white px-3 py-1.5 text-xs ring-1 ring-slate-200"
-                          >
-                            {notices.map((n) => (
-                              <option key={n.id} value={n.id}>
-                                Rotular no Edital: {n.title}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        <button
-                          type="button"
-                          disabled={busy || selectedCats.length === 0}
-                          onClick={() => void handleExtractPair(pair.id)}
-                          className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                        >
-                          Extrair Selecionadas ({selectedCats.length})
-                        </button>
-                      </div>
+        return (
+          <div className="space-y-4">
+            {data.pairs.length === 0 ? (
+              <p className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500 ring-1 ring-slate-200">
+                Nenhum par pronto ainda. Envie PDFs e clique em &ldquo;Auto-Parear com IA&rdquo; ou
+                pareie manualmente na aba Provas Órfãs.
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-4 py-2.5 text-xs ring-1 ring-slate-200">
+                  <div className="flex flex-wrap items-center gap-3 text-slate-600">
+                    <span>
+                      Pendentes de inspeção:{" "}
+                      <strong className="text-slate-900">{pendingPairs.length}</strong>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Já inspecionados:{" "}
+                      <strong className="text-emerald-700">{inspectedPairs.length}</strong>
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy || pendingPairs.length === 0}
+                      onClick={() => void handleInspectBatch(pendingPairs, false)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      <MaterialIcon name="playlist_add_check" className="text-sm" />
+                      Inspecionar Pendentes ({pendingPairs.length})
+                    </button>
+                    {inspectedPairs.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleInspectBatch(inspectedPairs, true)}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        <MaterialIcon name="refresh" className="text-sm" />
+                        Refazer Todas ({inspectedPairs.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {batchInspectProgress && (
+                  <div className="space-y-1.5 rounded-2xl bg-indigo-50 p-3 text-xs ring-1 ring-indigo-200">
+                    <div className="flex items-center justify-between font-semibold text-indigo-900">
+                      <span>
+                        Inspecionando categorias: {batchInspectProgress.completed} /{" "}
+                        {batchInspectProgress.total} · {batchInspectProgress.currentFile}
+                      </span>
+                      <span>{batchInspectProgress.percent}%</span>
                     </div>
-                  )}
-                </article>
-              );
-            })
-          )}
-        </div>
-      )}
+                    <div
+                      role="progressbar"
+                      aria-label="Progresso da inspeção de categorias"
+                      aria-valuenow={batchInspectProgress.percent}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      className="h-2 w-full overflow-hidden rounded-full bg-indigo-100"
+                    >
+                      <div
+                        className="h-full bg-indigo-600 transition-all"
+                        style={{ width: `${batchInspectProgress.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {pendingPairs.length > 0 && (
+                  <section aria-label="Pares pendentes de inspeção" className="space-y-3">
+                    {pendingPairs.map((pair) => renderPairCard(pair, false))}
+                  </section>
+                )}
+
+                {pendingPairs.length > 0 && inspectedPairs.length > 0 && (
+                  <div
+                    className="relative flex items-center py-2"
+                    role="separator"
+                    aria-label="Categorias já inspecionadas"
+                  >
+                    <hr aria-hidden="true" className="w-full border-t-2 border-slate-200" />
+                    <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-emerald-50 px-3 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
+                      Categorias já inspecionadas ({inspectedPairs.length})
+                    </span>
+                  </div>
+                )}
+
+                {inspectedPairs.length > 0 && (
+                  <section aria-label="Pares já inspecionados" className="space-y-3">
+                    {pendingPairs.length === 0 && (
+                      <div
+                        className="relative flex items-center py-1"
+                        role="separator"
+                        aria-label="Todas as categorias inspecionadas"
+                      >
+                        <hr aria-hidden="true" className="w-full border-t-2 border-emerald-200" />
+                        <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-emerald-50 px-3 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
+                          Todas as categorias inspecionadas ({inspectedPairs.length})
+                        </span>
+                      </div>
+                    )}
+                    {inspectedPairs.map((pair) => renderPairCard(pair, true))}
+                  </section>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {subTab === "orphan_exams" && (
         <div className="space-y-2.5">

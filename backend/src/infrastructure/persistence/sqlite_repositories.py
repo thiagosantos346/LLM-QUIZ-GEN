@@ -56,6 +56,21 @@ def init_sqlite_db(db_path: Path) -> None:
             if col_name not in cols:
                 conn.execute(ddl)
 
+        pair_cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(exam_answer_pairs)").fetchall()
+        }
+        pair_migrations = (
+            ("categories_json", "ALTER TABLE exam_answer_pairs ADD COLUMN categories_json TEXT"),
+            (
+                "categories_inspected_at",
+                "ALTER TABLE exam_answer_pairs ADD COLUMN categories_inspected_at TEXT",
+            ),
+        )
+        for col_name, ddl in pair_migrations:
+            if col_name not in pair_cols:
+                conn.execute(ddl)
+
 
 class SqliteQuestionRepository(IQuestionRepository):
     def __init__(self, db_path: Path) -> None:

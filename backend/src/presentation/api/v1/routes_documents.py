@@ -40,6 +40,22 @@ class StoredPdfDocumentOut(BaseModel):
         )
 
 
+class ExamCategorySectionOut(BaseModel):
+    name: str
+    start_question: int
+    end_question: int
+    question_count: int
+
+    @classmethod
+    def from_domain(cls, sec: ExamCategorySection) -> ExamCategorySectionOut:
+        return cls(
+            name=sec.name,
+            start_question=sec.start_question,
+            end_question=sec.end_question,
+            question_count=sec.question_count,
+        )
+
+
 class ExamAnswerPairOut(BaseModel):
     id: str
     exam_doc_id: str
@@ -50,6 +66,8 @@ class ExamAnswerPairOut(BaseModel):
     created_at: str
     exam_document: StoredPdfDocumentOut | None = None
     answer_key_document: StoredPdfDocumentOut | None = None
+    inspected_categories: list[ExamCategorySectionOut] | None = None
+    categories_inspected_at: str | None = None
 
     @classmethod
     def from_domain(
@@ -68,6 +86,12 @@ class ExamAnswerPairOut(BaseModel):
             created_at=pair.created_at,
             exam_document=StoredPdfDocumentOut.from_domain(exam_doc) if exam_doc else None,
             answer_key_document=StoredPdfDocumentOut.from_domain(key_doc) if key_doc else None,
+            inspected_categories=(
+                [ExamCategorySectionOut.from_domain(c) for c in pair.inspected_categories]
+                if pair.inspected_categories is not None
+                else None
+            ),
+            categories_inspected_at=pair.categories_inspected_at,
         )
 
 
@@ -90,20 +114,9 @@ class CreatePairIn(BaseModel):
     answer_key_doc_id: str | None = None
 
 
-class ExamCategorySectionOut(BaseModel):
-    name: str
-    start_question: int
-    end_question: int
-    question_count: int
-
-    @classmethod
-    def from_domain(cls, sec: ExamCategorySection) -> ExamCategorySectionOut:
-        return cls(
-            name=sec.name,
-            start_question=sec.start_question,
-            end_question=sec.end_question,
-            question_count=sec.question_count,
-        )
+class BatchInspectCategoriesOut(BaseModel):
+    inspected_count: int
+    results: dict[str, list[ExamCategorySectionOut]]
 
 
 class ExtractPairIn(BaseModel):
@@ -219,15 +232,35 @@ def delete_pair(
 
 
 @router.get("/pairs/{pair_id}/categories", response_model=list[ExamCategorySectionOut])
-def inspect_pair_categories(
+async def inspect_pair_categories(
     pair_id: str,
+    force: bool = False,
     container: ServiceContainer = Depends(get_container),
 ) -> list[ExamCategorySectionOut]:
     try:
-        sections = container.inspect_pair_categories.execute(pair_id)
+        sections = await run_in_threadpool(
+            lambda: container.inspect_pair_categories.execute(pair_id, force=force)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return [ExamCategorySectionOut.from_domain(s) for s in sections]
+
+
+@router.post("/pairs/inspect-pending", response_model=BatchInspectCategoriesOut)
+async def inspect_all_pending_categories(
+    force: bool = False,
+    container: ServiceContainer = Depends(get_container),
+) -> BatchInspectCategoriesOut:
+    results = await run_in_threadpool(
+        lambda: container.inspect_pair_categories.execute_all_pending(force=force)
+    )
+    return BatchInspectCategoriesOut(
+        inspected_count=len(results),
+        results={
+            pid: [ExamCategorySectionOut.from_domain(s) for s in secs]
+            for pid, secs in results.items()
+        },
+    )
 
 
 @router.post("/pairs/{pair_id}/extract", response_model=PairExtractionOut)

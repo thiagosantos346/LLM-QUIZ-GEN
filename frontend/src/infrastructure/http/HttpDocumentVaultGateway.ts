@@ -28,6 +28,8 @@ export interface ExamAnswerPairDto {
   readonly created_at: string;
   readonly exam_document?: StoredPdfDocumentDto | null;
   readonly answer_key_document?: StoredPdfDocumentDto | null;
+  readonly inspected_categories?: readonly ExamCategorySectionDto[] | null;
+  readonly categories_inspected_at?: string | null;
 }
 
 export interface DocumentVaultListDto {
@@ -133,7 +135,10 @@ export interface IDocumentVaultGateway {
   autoMatch(): Promise<AutoMatchReportDto>;
   createPair(examDocId: string, answerKeyDocId?: string | null): Promise<ExamAnswerPairDto>;
   deletePair(pairId: string): Promise<void>;
-  inspectCategories(pairId: string): Promise<readonly ExamCategorySectionDto[]>;
+  inspectCategories(
+    pairId: string,
+    options?: { readonly force?: boolean }
+  ): Promise<readonly ExamCategorySectionDto[]>;
   extractPair(
     pairId: string,
     payload: { selected_categories: readonly string[]; public_notice_id?: string }
@@ -323,9 +328,13 @@ export class HttpDocumentVaultGateway implements IDocumentVaultGateway {
     if (!resp.ok) throw new Error(`Falha ao desfazer par (HTTP ${resp.status}).`);
   }
 
-  async inspectCategories(pairId: string): Promise<readonly ExamCategorySectionDto[]> {
+  async inspectCategories(
+    pairId: string,
+    options?: { readonly force?: boolean }
+  ): Promise<readonly ExamCategorySectionDto[]> {
+    const qs = options?.force ? "?force=true" : "";
     const resp = await this.fetchFn(
-      `${this.baseUrl}/api/v1/documents/pairs/${encodeURIComponent(pairId)}/categories`
+      `${this.baseUrl}/api/v1/documents/pairs/${encodeURIComponent(pairId)}/categories${qs}`
     );
     if (!resp.ok) {
       const detail = await readApiErrorDetail(resp);
@@ -508,11 +517,21 @@ export class InMemoryDocumentVaultGateway implements IDocumentVaultGateway {
     );
   }
 
-  async inspectCategories(): Promise<readonly ExamCategorySectionDto[]> {
-    return [
+  async inspectCategories(
+    pairId: string,
+    _options?: { readonly force?: boolean }
+  ): Promise<readonly ExamCategorySectionDto[]> {
+    const sections: ExamCategorySectionDto[] = [
       { name: "Língua Portuguesa", start_question: 1, end_question: 10, question_count: 10 },
       { name: "Tecnologia da Informação", start_question: 11, end_question: 40, question_count: 30 },
     ];
+    const now = new Date().toISOString();
+    this.pairs = this.pairs.map((p) =>
+      p.id === pairId
+        ? { ...p, inspected_categories: sections, categories_inspected_at: now }
+        : p
+    );
+    return sections;
   }
 
   async extractPair(

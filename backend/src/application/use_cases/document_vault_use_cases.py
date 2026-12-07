@@ -266,6 +266,12 @@ class ReplaceDocumentUseCase:
             status=new_status,
         )
         self._repo.save_document(updated)
+        if existing.pair_id:
+            pair = self._repo.find_pair(existing.pair_id)
+            if pair is not None and pair.categories_inspected_at is not None:
+                self._repo.save_pair(
+                    replace(pair, inspected_categories=None, categories_inspected_at=None)
+                )
         return updated
 
 
@@ -534,10 +540,16 @@ class InspectPairCategoriesUseCase:
         self._assets_dir = assets_dir
         self._segmenter = GenericExamParserStrategy()
 
-    def execute(self, pair_id: str) -> list[ExamCategorySection]:
+    def execute(self, pair_id: str, *, force: bool = False) -> list[ExamCategorySection]:
         pair = self._repo.find_pair(pair_id)
         if pair is None:
             raise ValueError("Par de documentos não encontrado.")
+        if (
+            not force
+            and pair.categories_inspected_at is not None
+            and pair.inspected_categories is not None
+        ):
+            return list(pair.inspected_categories)
         exam_doc = self._repo.find_document(pair.exam_doc_id)
         if exam_doc is None or not Path(exam_doc.storage_path).exists():
             raise ValueError("Arquivo PDF da prova não encontrado no cofre.")
@@ -599,7 +611,25 @@ class InspectPairCategoriesUseCase:
                         question_count=len(nums),
                     )
                 )
+
+        updated_pair = replace(
+            pair,
+            inspected_categories=tuple(categories),
+            categories_inspected_at=datetime.now(UTC).isoformat(),
+        )
+        self._repo.save_pair(updated_pair)
         return categories
+
+    def execute_all_pending(self, *, force: bool = False) -> dict[str, list[ExamCategorySection]]:
+        results: dict[str, list[ExamCategorySection]] = {}
+        for pair in self._repo.list_pairs():
+            if not force and pair.categories_inspected_at is not None:
+                continue
+            try:
+                results[pair.id] = self.execute(pair.id, force=force)
+            except ValueError:
+                continue
+        return results
 
 
 class ExtractPairQuestionsUseCase:
