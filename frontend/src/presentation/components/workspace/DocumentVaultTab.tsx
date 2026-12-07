@@ -700,6 +700,9 @@ export function DocumentVaultTab({
                       const unextractedInspected = inspectedPairs.filter(
                         (p) => p.exam_document?.status !== "EXTRACTED"
                       );
+                      const extractedInspected = inspectedPairs.filter(
+                        (p) => p.exam_document?.status === "EXTRACTED"
+                      );
                       return (
                         <>
                           {unextractedInspected.length > 0 && (
@@ -711,6 +714,17 @@ export function DocumentVaultTab({
                             >
                               <MaterialIcon name="download_done" className="text-sm" />
                               Extrair Pendentes ({unextractedInspected.length})
+                            </button>
+                          )}
+                          {extractedInspected.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleExtractBatch(extractedInspected)}
+                              className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100 disabled:opacity-50"
+                            >
+                              <MaterialIcon name="restart_alt" className="text-sm" />
+                              Reextrair Todas ({extractedInspected.length})
                             </button>
                           )}
                           <button
