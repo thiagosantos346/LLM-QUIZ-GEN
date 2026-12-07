@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import re
 
-# Protect already-valid math blocks, code spans, and Brazilian currency (R$ 1.500,00)
+# Protect fenced code blocks, valid math blocks, inline code, and Brazilian currency (R$ 1.500,00)
 _PROTECTED_RE = re.compile(
-    r"(\$\$[\s\S]+?\$\$|(?<!\\)\$(?!\$)[^$\n]+?(?<!\\)\$|`[^`\n]+`|R\$\s?\d[\d.,]*)"
+    r"(```[\s\S]*?```|\$\$[\s\S]+?\$\$|(?<!\\)\$(?!\$)[^$\n]+?(?<!\\)\$|`[^`\n]+`|R\$\s?\d[\d.,]*)"
 )
 
 _SUPERSCRIPT_MAP = str.maketrans(
@@ -66,12 +66,15 @@ _MATH_SYMBOL_MAP: tuple[tuple[str, str], ...] = (
 )
 
 _SYMBOL_CHARS = "".join(re.escape(sym) for sym, _ in _MATH_SYMBOL_MAP)
-# Matches compact math/logic expressions containing at least one Unicode math/logic operator
+# Tight single-line math operand (variables like x, A, p, q, numbers, or short parenthesized terms)
+# Never crosses newlines and never swallows Portuguese prose words like "diferentes".
+_MATH_TOKEN = r"(?:\([^()\n]{1,18}\)|[A-Za-z](?![A-Za-zÀ-ÿ]{3})[A-Za-z0-9_]{0,2}|\d+(?:[.,]\d+)?)"
+_MATH_OP = rf"(?:[{_SYMBOL_CHARS}√]|[=+\-*/])"
 _UNICODE_MATH_EXPR_RE = re.compile(
-    rf"(?<![A-Za-zÀ-ÿ])"
-    rf"(?:[A-Za-z0-9\(\)\[\]\.,\s\+\-\*/=^_]{{0,24}}"
-    rf"[{_SYMBOL_CHARS}√]"
-    rf"[A-Za-z0-9\(\)\[\]\.,\s\+\-\*/=^_{_SYMBOL_CHARS}√]{{0,24}})"
+    rf"(?<![A-Za-zÀ-ÿ0-9])"
+    rf"(?:(?:[{_SYMBOL_CHARS}√][ ]*)?{_MATH_TOKEN}(?:[ ]*{_MATH_OP}[ ]*{_MATH_TOKEN})*"
+    rf"[ ]*[{_SYMBOL_CHARS}√][ ]*(?:{_MATH_TOKEN}(?:[ ]*{_MATH_OP}[ ]*{_MATH_TOKEN})*)?"
+    rf"|[{_SYMBOL_CHARS}√][ ]*{_MATH_TOKEN}(?:[ ]*{_MATH_OP}[ ]*{_MATH_TOKEN})*)"
 )
 _SQRT_RE = re.compile(r"√\s*(\([^)]+\)|[A-Za-z0-9.,]+)")
 _POWER_CARET_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z0-9]+)\^(\{[^}]+\}|-?[A-Za-z0-9]+)")

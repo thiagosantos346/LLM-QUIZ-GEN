@@ -84,6 +84,19 @@ def test_math_symbol_normalizer_converts_symbols_and_preserves_currency() -> Non
     assert r"\centernot" not in normalized
     assert r"\not\exists" in normalized
 
+    # Regression for real TCE-SC question: must NEVER swallow Portuguese words or cross newlines
+    tce_sc = (
+        "letras diferentes representam algarismos diferentes, A ≠ 0 e D ≠ 0.\n"
+        "A B A\n+ D C C D"
+    )
+    norm_tce = normalize_math_to_latex(tce_sc)
+    assert "algarismos diferentes, $A \\neq 0$ e $D \\neq 0$." in norm_tce
+    assert "\\$" not in norm_tce
+
+    # Must NEVER touch fenced code blocks
+    code = "Veja:\n```\nint x = 2^3; // a → b\n```"
+    assert normalize_math_to_latex(code) == code
+
 
 def test_strip_json_fences_handles_deepseek_r1_think_blocks() -> None:
     raw = (
