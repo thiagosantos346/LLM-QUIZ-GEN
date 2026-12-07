@@ -194,7 +194,7 @@ $backendProc = Start-Process `
     -NoNewWindow
 
 $backendReady = $false
-for ($i = 0; $i -lt 30; $i++) {
+for ($i = 0; $i -lt 90; $i++) {
     if ($backendProc.HasExited) {
         Write-Error "Backend encerrou inesperadamente (código $($backendProc.ExitCode))."
         exit 1
@@ -207,7 +207,7 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 
 if (-not $backendReady) {
-    Write-Error "Backend não respondeu em /health e /api/v1/documents dentro de 15s."
+    Write-Error "Backend não respondeu em /health e /api/v1/documents dentro de 45s."
     & taskkill /PID $backendProc.Id /T /F 2>$null | Out-Null
     exit 1
 }
