@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Deterministic PDF prose reflow, hyphenation repair, and section-leak trimming."""
+
+from __future__ import annotations
+
+import re
+
+# Prefixes where a Portuguese compound hyphen MUST be preserved when rejoining across line breaks
+_KEEP_HYPHEN_PREFIXES = frozenset(
+    {
+        "anti",
+        "auto",
+        "bem",
+        "co",
+        "contra",
+        "ex",
+        "extra",
+        "guarda",
+        "infra",
+        "inter",
+        "intra",
+        "macro",
+        "mal",
+        "micro",
+        "mini",
+        "multi",
+        "pos",
+        "pós",
+        "pre",
+        "pré",
+        "porta",
+        "pseudo",
+        "queixa",
+        "semi",
+        "sobre",
+        "sub",
+        "super",
+        "ultra",
+        "vice",
+    }
+)
+
+_STRUCTURAL_START_RE = re.compile(
+    r"^(?:"
+    r"(?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[\.\-–\)]\s+"
+    r"|\d{1,2}\s*[\.\)]\s+"
+    r"|[•●▪◦\-\*–]\s+"
+    r"|\([A-E]\)\s+"
+    r"|[A-E][\)\.]\s+"
+    r"|\|"
+    r"|\$\$"
+    r"|```"
+    r")"
+)
+
+_ISOLATED_MARGIN_NUM_RE = re.compile(r"^\s*\d{1,2}\s*$")
+_TERMINAL_PUNCT_RE = re.compile(r"[\.\?\!\:\;\"”\)\]]$")
+_HYPHEN_END_RE = re.compile(r"([A-Za-zÀ-ÿ]+)-$")
+_LEADING_LOWER_RE = re.compile(r"^[a-zà-ÿ,;:\)\]]")
+
+_SECTION_LEAK_RE = re.compile(
+    r"\s+(?:"
+    r"QUEST[ÃA]O\s+DISCURSIVA\b"
+    r"|PROVA\s+DISCURSIVA\b"
+    r"|CONHECIMENTOS\s+(?:B[ÁA]SICOS|ESPEC[ÍI]FICOS|GERAIS)\b"
+    r"|L[ÍI]NGUA\s+(?:PORTUGUESA|INGLESA|ESPANHOLA)\b"
+    r"|RACIOC[ÍI]NIO\s+L[ÓO]GICO\b"
+    r"|DIREITO\s+(?:CONSTITUCIONAL|ADMINISTRATIVO|CIVIL|PENAL|TRIBUT[ÁA]RIO|DO\s+TRABALHO)\b"
+    r"|NO[ÇC][ÕO]ES\s+DE\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{3,}"
+    r"|REDA[ÇC][ÃA]O\b"
+    r"|Texto(?:\s+associado)?\s+para\s+as\s+quest[õo]es\b"
+    r"|Aten[çc][ãa]o\s*:\s*As\s+quest[õo]es\s+de\s+n[úu]meros\b"
+    r")",
+)
+
+
+def _join_hyphenated(prev: str, nxt: str) -> str:
+    m = _HYPHEN_END_RE.search(prev)
+    if m and _LEADING_LOWER_RE.match(nxt):
+        prefix = m.group(1).lower()
+        if prefix in _KEEP_HYPHEN_PREFIXES:
+            return f"{prev}{nxt}"
+        return f"{prev[:-1]}{nxt}"
+    return f"{prev} {nxt}"
+
+
+def _reflow_prose_block(block: str) -> str:
+    raw_lines = [ln.strip() for ln in block.splitlines()]
+    # Filter isolated CEBRASPE line-numbering digits (e.g. "4", "7", "10") between prose lines
+    lines: list[str] = []
+    for idx, ln in enumerate(raw_lines):
+        if not ln:
+            if lines and lines[-1] != "":
+                lines.append("")
+            continue
+        if _ISOLATED_MARGIN_NUM_RE.match(ln):
+            prev_text = raw_lines[idx - 1] if idx > 0 else ""
+            next_text = raw_lines[idx + 1] if idx + 1 < len(raw_lines) else ""
+            if prev_text and next_text and not _ISOLATED_MARGIN_NUM_RE.match(next_text):
+                continue
+        lines.append(ln)
+
+    if not lines:
+        return ""
+
+    out: list[str] = []
+    for ln in lines:
+        if ln == "":
+            if out and out[-1] != "":
+                out.append("")
+            continue
+
+        if not out or out[-1] == "":
+            out.append(ln)
+            continue
+
+        prev = out[-1]
+        # Keep structural breaks intact (Roman numerals, numbered premises, bullets, tables, math)
+        if _STRUCTURAL_START_RE.match(ln) or _STRUCTURAL_START_RE.match(prev) and (
+            _TERMINAL_PUNCT_RE.search(prev)
+        ):
+            out.append(ln)
+            continue
+
+        # Rejoin broken hyphenation across line breaks
+        if _HYPHEN_END_RE.search(prev) and _LEADING_LOWER_RE.match(ln):
+            out[-1] = _join_hyphenated(prev, ln)
+            continue
+
+        # Join wrapped prose continuation lines
+        if not _TERMINAL_PUNCT_RE.search(prev) or _LEADING_LOWER_RE.match(ln):
+            out[-1] = f"{prev} {ln}"
+            continue
+
+        # Keep separation after intro lines ending in ':'
+        if prev.endswith(":"):
+            out.append(ln)
+        else:
+            out[-1] = f"{prev} {ln}"
+
+    return "\n".join(out).strip()
+
+
+def reflow_pdf_prose(text: str) -> str:
+    """Rebuilds coherent prose paragraphs while preserving fenced code blocks intact."""
+    if not text:
+        return text
+
+    parts = re.split(r"(```[\s\S]*?```)", text)
+    rebuilt: list[str] = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            rebuilt.append(part.strip())
+        else:
+            cleaned = _reflow_prose_block(part)
+            if cleaned:
+                rebuilt.append(cleaned)
+    return "\n\n".join(rebuilt).strip()
+
+
+def trim_trailing_section_leak(alt_text: str) -> str:
+    """Trims leaked next-section headers or essay prompts from the end of an alternative."""
+    if not alt_text or len(alt_text) < 40:
+        return alt_text
+    m = _SECTION_LEAK_RE.search(alt_text)
+    if m and m.start() >= 4:
+        return alt_text[: m.start()].strip()
+    return alt_text

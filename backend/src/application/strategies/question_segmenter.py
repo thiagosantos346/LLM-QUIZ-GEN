@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from src.application.services.math_normalizer import normalize_math_to_latex
+from src.application.services.text_reflow import reflow_pdf_prose, trim_trailing_section_leak
 from src.domain import (
     AlternativeMap,
     AnswerKeyEntry,
@@ -288,10 +289,22 @@ class GenericExamParserStrategy(IExamParserStrategy):
             seen_uid_counts[base_uid] = occ
             uid = base_uid if occ == 1 else f"{base_uid}-s{occ}"
             entry = answer_key.get(num) if answer_key else None
-            normalized_stmt = normalize_math_to_latex(statement_text)
-            normalized_assoc = normalize_math_to_latex(assoc_text) if assoc_text else None
+            normalized_stmt = normalize_math_to_latex(reflow_pdf_prose(statement_text))
+            normalized_assoc = (
+                normalize_math_to_latex(reflow_pdf_prose(assoc_text)) if assoc_text else None
+            )
             normalized_alts = AlternativeMap(
-                items=tuple((k, LatexText(normalize_math_to_latex(v.raw))) for k, v in alts.items)
+                items=tuple(
+                    (
+                        k,
+                        LatexText(
+                            normalize_math_to_latex(
+                                reflow_pdf_prose(trim_trailing_section_leak(v.raw))
+                            )
+                        ),
+                    )
+                    for k, v in alts.items
+                )
             )
             q = ExtractedQuestion(
                 uid=uid,

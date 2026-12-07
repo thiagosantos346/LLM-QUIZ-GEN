@@ -702,16 +702,28 @@ class ExtractPairQuestionsUseCase:
         sig = self._classifier.extract_signature(
             exam_doc.filename, exam_doc.extracted_header_summary
         )
-        metadata = BoardMetadata(board=sig.board, year=sig.year, organ=sig.organ)
 
         answer_key = None
         key_doc: StoredPdfDocument | None = None
+        key_sig = None
         if pair.answer_key_doc_id:
             key_doc = self._repo.find_document(pair.answer_key_doc_id)
             if key_doc is not None and Path(key_doc.storage_path).exists():
+                key_sig = self._classifier.extract_signature(
+                    key_doc.filename, key_doc.extracted_header_summary
+                )
                 answer_key = self._ak_parser.parse_pdf_bytes(
                     Path(key_doc.storage_path).read_bytes()
                 )
+
+        resolved_board = (
+            sig.board
+            if sig.board != "Desconhecida"
+            else (key_sig.board if key_sig and key_sig.board != "Desconhecida" else sig.board)
+        )
+        resolved_year = sig.year or (key_sig.year if key_sig else None)
+        resolved_organ = sig.organ or (key_sig.organ if key_sig else None)
+        metadata = BoardMetadata(board=resolved_board, year=resolved_year, organ=resolved_organ)
 
         categories = self._inspect.execute(pair_id)
         allowed_numbers: set[int] | None = None

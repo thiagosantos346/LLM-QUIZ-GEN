@@ -292,6 +292,8 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 blocks = self._extract_clean_blocks(page, repeated_lines)
                 text = "\n".join(b.text for b in blocks)
                 if self._is_cover_page(page_idx, text):
+                    blocks = []
+                    text = ""
                     assets: list[AssetReference] = []
                 else:
                     assets = self._extract_images(
@@ -349,15 +351,25 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         if not clean_words and not preserved_top:
             return []
 
-        crossing = [w for w in clean_words if w[0] < (mid_x - 4.0) and w[2] > (mid_x + 4.0)]
-        left_w = [w for w in clean_words if w[0] < mid_x]
-        right_w = [w for w in clean_words if w[0] >= mid_x]
+        crossing = [w for w in clean_words if w[0] < (mid_x - 6.0) and w[2] > (mid_x + 6.0)]
+        left_w = [w for w in clean_words if w[2] <= (mid_x + 6.0)]
+        right_w = [w for w in clean_words if w[0] >= (mid_x - 6.0)]
 
-        if len(crossing) <= 2 and left_w and right_w:
+        # Treat as 2-column whenever both halves have real content and <20% of words cross center
+        if (
+            len(left_w) >= 5
+            and len(right_w) >= 5
+            and len(crossing) <= max(2, int(len(clean_words) * 0.20))
+        ):
+            crossing_ys = {round(w[1] / 4.0) for w in crossing}
+            full_w = [w for w in clean_words if round(w[1] / 4.0) in crossing_ys]
+            col_left = [w for w in left_w if round(w[1] / 4.0) not in crossing_ys]
+            col_right = [w for w in right_w if round(w[1] / 4.0) not in crossing_ys]
             raw_lines = (
                 preserved_top
-                + _group_words_into_lines(left_w, column=1)
-                + _group_words_into_lines(right_w, column=2)
+                + _group_words_into_lines(full_w, column=0)
+                + _group_words_into_lines(col_left, column=1)
+                + _group_words_into_lines(col_right, column=2)
             )
         else:
             raw_lines = preserved_top + _group_words_into_lines(clean_words, column=0)
