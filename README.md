@@ -96,9 +96,41 @@ npm run build      # Build de produção Next.js
 
 ---
 
+## Comandos - Geral
+
+Comandos para rodar em terminais separados (a partir da raiz LLM-QUIZ-GEN)
+
+1. Backend (FastAPI / Uvicorn):
+
+```bash
+cd backend
+.\.venv\Scripts\uvicorn.exe src.presentation.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir src
+```
+
+(ou sem --reload para depuração pura):
+
+```bash
+cd backend
+.\.venv\Scripts\uvicorn.exe src.presentation.main:app --host 0.0.0.0 --port 8000
+```
+
+1. Frontend (Next.js):
+
+´´´bash
+cd frontend
+npm.cmd run dev
+´´´
+
+1. Servidor LLM (Ollama) — caso precise iniciar novamente:
+
+```bash
+powershell -ExecutionPolicy Bypass -File .\local-llm\provision.ps1
+`` 
+
 ## Licença
 
 Este projeto é distribuído sob a licença **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)**.  
 Consulte o arquivo [`LICENSE`](./LICENSE) para o texto integral da licença.
 
 **Copyright (c) 2026 Thiago dos Santos Silva Prado**
+

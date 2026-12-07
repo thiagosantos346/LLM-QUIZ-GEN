@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
   Script unificado de inicialização para Backend (FastAPI/Uvicorn) + Frontend (Next.js).

@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
   Bootstrap unificado para os 3 serviços do LLM-QUIZ-GEN:

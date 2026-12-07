@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
   Provisionamento rápido e determinístico do runtime Ollama para GTX 1650 (4 GB VRAM) via Hugging Face CLI (`hf download`).
