@@ -56,8 +56,28 @@ _SECTION_HEADING_RE = re.compile(
 )
 
 _Q_NUM_RE = re.compile(
-    r"^\s*(?:(?:QUEST[ÃA]O|Quest[ãa]o)\s*0*(\d{1,3})\b|0*(\d{1,3})\s*[\.\-–]\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ]|0*(\d{1,3})\s*$)"
+    r"^\s*(?:(?:QUEST[ÃA]O|Quest[ãa]o)\s*0*(\d{1,3})\b|"
+    r"0*(\d{1,3})\s*[\.\-–]\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ]|"
+    r"0*(\d{1,3})\s*$)"
 )
+
+
+def _extract_fast_pages_text(raw_bytes: bytes) -> list[str]:
+    """Fast text-only extraction for category inspection (skips image/drawing rendering)."""
+    doc: Any = pymupdf.open(stream=raw_bytes, filetype="pdf")  # type: ignore[no-untyped-call]
+    try:
+        pages_text: list[str] = []
+        for page in doc:
+            raw = str(page.get_text("text") or "")
+            cleaned = "\n".join(
+                ln
+                for ln in raw.splitlines()
+                if "pcimarkpci" not in ln.lower() and "www.pciconcursos" not in ln.lower()
+            )
+            pages_text.append(cleaned)
+        return pages_text
+    finally:
+        doc.close()
 
 
 def _safe_filename(filename: str) -> str:
@@ -555,14 +575,14 @@ class InspectPairCategoriesUseCase:
             raise ValueError("Arquivo PDF da prova não encontrado no cofre.")
 
         raw_bytes = Path(exam_doc.storage_path).read_bytes()
-        pages = self._pdf_parser.parse_pdf(raw_bytes, f"preview-{pair_id}", self._assets_dir)
+        pages_text = _extract_fast_pages_text(raw_bytes)
 
         sections_map: dict[str, list[int]] = {}
         section_order: list[str] = []
         current_section = "Prova Completa"
 
-        for page in pages:
-            for raw_line in page.markdown_text.splitlines():
+        for page_text in pages_text:
+            for raw_line in page_text.splitlines():
                 line = raw_line.strip()
                 if not line:
                     continue
@@ -598,6 +618,9 @@ class InspectPairCategoriesUseCase:
             )
 
         if not categories:
+            # Lightweight fallback: try full parser only when text-only found nothing
+            # and PDF is not a heavy vector/image scan.
+            pages = self._pdf_parser.parse_pdf(raw_bytes, f"preview-{pair_id}", self._assets_dir)
             segmented = self._segmenter.segment(
                 pages, f"preview-{pair_id}", BoardMetadata(board="Desconhecida")
             )
