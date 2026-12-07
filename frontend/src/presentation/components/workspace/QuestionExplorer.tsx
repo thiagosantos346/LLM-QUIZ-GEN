@@ -26,8 +26,31 @@ function Card({
   onAudit,
 }: { m: QuestionMatch } & Pick<QuestionExplorerProps, "selectedForAudit" | "onAudit">) {
   const [reveal, setReveal] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
   const q = m.question;
   const active = selectedForAudit === q.id;
+
+  const copyQuestionId = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(q.id);
+      } else {
+        throw new Error("Clipboard API unavailable");
+      }
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = q.id;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopiedId(true);
+    window.setTimeout(() => setCopiedId(false), 1500);
+  };
+
   return (
     <article
       aria-label={`Questão ${q.id}`}
@@ -36,14 +59,21 @@ function Card({
       }`}
     >
       <header className="flex flex-wrap items-center gap-2 text-xs">
-        <code
+        <button
+          type="button"
           data-testid={`question-uid-${q.id}`}
-          title="ID único da questão (clique para copiar)"
-          onClick={() => void navigator.clipboard?.writeText(q.id)}
-          className="cursor-pointer rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-100 hover:bg-indigo-700"
+          title="Clique para copiar o ID da questão"
+          aria-label={`Copiar ID ${q.id}`}
+          onClick={() => void copyQuestionId()}
+          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold transition ${
+            copiedId
+              ? "bg-emerald-600 text-white"
+              : "bg-slate-900 text-slate-100 hover:bg-indigo-700"
+          }`}
         >
-          {q.id}
-        </code>
+          <MaterialIcon name={copiedId ? "check" : "content_copy"} className="text-[12px]" />
+          <span>{copiedId ? `Copiado: ${q.id}` : q.id}</span>
+        </button>
         <span className="rounded-full bg-indigo-100 px-2.5 py-1 font-semibold text-indigo-700">{q.board}</span>
         <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">{q.year}</span>
         <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">
