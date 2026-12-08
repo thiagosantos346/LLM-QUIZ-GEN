@@ -189,7 +189,7 @@ function ExamReport({
                     <RichContent text={a.text.raw} className="min-w-0 flex-1" />
                     {isCorrectAlt && (
                       <span className="shrink-0 rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white">
-                        {isChosenCorrect ? "Sua resposta · Correta" : "Correta"}
+                        {isChosenCorrect ? "Acertou" : "Correta"}
                       </span>
                     )}
                     {isChosenWrong && (
