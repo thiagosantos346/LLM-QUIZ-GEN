@@ -19,16 +19,34 @@ from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePub
 
 _CHAT_BATCH_SIZE = 5
 _EMBED_BATCH_SIZE = 64
-_MIN_EMBED_SIMILARITY = 0.56
+_MIN_EMBED_SIMILARITY = 0.68
+_MIN_AXIS_MARGIN = 0.015
 
 # Out-of-domain contrast prototypes (included ONLY when the notice itself does not cover that area)
 _CONTRAST_PROTOTYPES: tuple[tuple[str, str, str], ...] = (
     (
-        "ti",
-        r"(?:tecnologia\s+da\s+informa|engenharia\s+de\s+software|banco\s+de\s+dados|redes|devops|seguran[cç]a\s+da\s+informa|desenvolvimento\s+de\s+sistemas)",
-        "Tecnologia da Informação: redes de computadores, protocolo TCP IP, SAN Fibre Channel, "
-        "SQL, banco de dados relacional, programação Java Python C#, SOAP XML REST API, "
-        "engenharia de software, Scrum, Linux, Windows Server, segurança de redes, firewall",
+        "ti_dev",
+        r"(?:tecnologia\s+da\s+informa|engenharia\s+de\s+software|desenvolvimento\s+de\s+sistemas)",
+        "Programação e Desenvolvimento de Software: Java, Python, JavaScript, C#, JUnit, "
+        "testes unitários, Swagger, OpenAPI, REST, SOAP, HTTP, XML, JSON, API, POO",
+    ),
+    (
+        "ti_db",
+        r"(?:banco\s+de\s+dados|ci[eê]ncia\s+de\s+dados)",
+        "Banco de Dados e SGBD: SQL, PostgreSQL, Oracle, MySQL, H2, banco de dados relacional, "
+        "índices, chaves primárias, modelagem lógica, normalização, consultas SELECT UPDATE DELETE",
+    ),
+    (
+        "ti_net",
+        r"(?:redes|sistemas\s+operacionais|computa[cç][aã]o\s+em\s+nuvem|seguran[cç]a\s+da\s+informa|devops)",
+        "Redes, Sistemas Operacionais e Segurança de TI: TCP/IP, IPv4, SAN Fibre Channel, "
+        "protocolos de rede, Linux, Windows Server, Kubernetes, Docker, virtualização, firewall",
+    ),
+    (
+        "ti_gov",
+        r"(?:governan[cç]a\s+de\s+t|intelig[eê]ncia\s+artificial|ci[eê]ncia\s+de\s+dados)",
+        "Governança e Gestão de TI e Ciência de Dados: ITIL, COBIT, PMBOK, Scrum, gestão de "
+        "projetos de TI, machine learning, árvores de decisão, inteligência artificial",
     ),
     (
         "portugues",
@@ -256,8 +274,9 @@ class LlmQuestionTopicClassifier:
         ]
 
         axis_ids = [aid for aid, _, _ in axes_specs]
-        axis_texts = [desc for _, _, desc in axes_specs]
-        proto_texts = axis_texts + active_contrasts
+        prefix = "classification: " if "nomic" in embed_model.lower() else ""
+        axis_texts = [f"{prefix}{desc}" for _, _, desc in axes_specs]
+        proto_texts = axis_texts + [f"{prefix}{c}" for c in active_contrasts]
 
         proto_resp = httpx.post(
             f"{ollama_base}/api/embed",
@@ -272,7 +291,7 @@ class LlmQuestionTopicClassifier:
         total_saved = 0
         for i in range(0, len(questions), _EMBED_BATCH_SIZE):
             chunk = questions[i : i + _EMBED_BATCH_SIZE]
-            q_texts = [q.statement.raw[:420] for q in chunk]
+            q_texts = [f"{prefix}{q.statement.raw[:420]}" for q in chunk]
             q_resp = httpx.post(
                 f"{ollama_base}/api/embed",
                 json={"model": embed_model, "input": q_texts},
@@ -289,11 +308,17 @@ class LlmQuestionTopicClassifier:
                 ]
                 axis_scores.sort(reverse=True)
                 best_axis_score, best_axis_id = axis_scores[0]
+                second_axis_score = axis_scores[1][0] if len(axis_scores) > 1 else 0.0
                 best_contrast = max(
                     (_cosine_similarity(qv, cv) for cv in contrast_vecs),
                     default=0.0,
                 )
-                if best_axis_score < _MIN_EMBED_SIMILARITY or best_contrast >= best_axis_score:
+                low_conf = best_axis_score < _MIN_EMBED_SIMILARITY
+                ambiguous = (
+                    len(axis_scores) > 1
+                    and (best_axis_score - second_axis_score) < _MIN_AXIS_MARGIN
+                )
+                if low_conf or best_contrast >= best_axis_score or ambiguous:
                     batch_map[q.uid] = None
                 else:
                     batch_map[q.uid] = best_axis_id
