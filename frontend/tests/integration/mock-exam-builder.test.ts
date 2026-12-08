@@ -144,3 +144,34 @@ describe("RunMockExamSessionUseCase feedback strategies", () => {
     expect(session.remainingSeconds()).toBe(40);
   });
 });
+
+describe("SyllabusTextMatcherService.matchQuestion precision", () => {
+  it("does not match PNRS waste-management 'ciclo de vida dos produtos' to 'ciclo de vida de software'", async () => {
+    const { SyllabusTextMatcherService } = await import("@/application");
+    const { SyllabusNode } = await import("@/domain");
+
+    const tree = [
+      new SyllabusNode({
+        id: "eng-sw",
+        title: "Engenharia de Software",
+        children: [
+          new SyllabusNode({ id: "eng-sw-1", title: "ciclo de vida de software" }),
+          new SyllabusNode({ id: "eng-sw-2", title: "Scrum e Kanban" }),
+        ],
+      }),
+    ];
+    const matcher = new SyllabusTextMatcherService();
+
+    const pnrs =
+      "A coleta seletiva é um dos instrumentos da Política Nacional de Resíduos Sólidos (PNRS), " +
+      "juntamente com os sistemas de logística reversa e implementação da responsabilidade " +
+      "compartilhada pelo ciclo de vida dos produtos.";
+    expect(matcher.matchQuestion(pnrs, tree)).toEqual([]);
+
+    const realSw =
+      "No ciclo de vida de software iterativo e incremental, o framework Scrum organiza entregas em sprints.";
+    expect(matcher.matchQuestion(realSw, tree)).toEqual(
+      expect.arrayContaining(["eng-sw-1", "eng-sw-2"])
+    );
+  });
+});

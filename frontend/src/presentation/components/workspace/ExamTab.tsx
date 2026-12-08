@@ -20,6 +20,45 @@ import { RichContent } from "../shared/RichContent";
 const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 const fieldCls = "w-full rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:outline-none focus:ring-indigo-400";
 
+const SOURCE_LABELS: Readonly<Record<SourceFilter, string>> = {
+  all: "Reais + IA",
+  real_only: "Só reais",
+  generated_only: "Só IA",
+};
+
+function buildExamLabel(params: {
+  noticeTitle?: string;
+  selectionMode: "topics" | "syllabus_text";
+  selectedTopicIds: readonly string[];
+  rawSyllabusText: string;
+  topicTitles: ReadonlyMap<string, string>;
+  board: string;
+  year: string;
+  sourceFilter: SourceFilter;
+  feedbackMode: FeedbackMode;
+  actualCount: number;
+}): string {
+  const parts: string[] = [];
+  if (params.noticeTitle) parts.push(params.noticeTitle);
+  if (params.selectionMode === "syllabus_text" && params.rawSyllabusText.trim()) {
+    const firstLine = params.rawSyllabusText.trim().split(/[\n;•]+/)[0]?.trim() ?? "Edital colado";
+    parts.push(firstLine.length > 42 ? `${firstLine.slice(0, 42)}…` : firstLine);
+  } else if (params.selectedTopicIds.length > 0) {
+    const names = params.selectedTopicIds.map((id) => params.topicTitles.get(id) ?? id);
+    const summary =
+      names.length <= 2 ? names.join(", ") : `${names.slice(0, 2).join(", ")} (+${names.length - 2})`;
+    parts.push(summary);
+  } else {
+    parts.push("Todos os tópicos");
+  }
+  parts.push(params.board ? `Banca: ${params.board}` : "Todas as bancas");
+  if (params.year) parts.push(`Ano: ${params.year}`);
+  parts.push(SOURCE_LABELS[params.sourceFilter]);
+  parts.push(`${params.actualCount}q`);
+  parts.push(params.feedbackMode === "immediate" ? "Treino ativo" : "Modo Prova");
+  return parts.join(" · ");
+}
+
 function collectTitles(nodes: readonly SyllabusNode[]): ReadonlyMap<string, string> {
   const map = new Map<string, string>();
   const visit = (n: SyllabusNode) => {
@@ -63,22 +102,29 @@ function ExamReport({
   session,
   result,
   topicTitles,
+  examLabel,
   onNewExam,
   onRestoreWorkspace,
 }: {
   session: ExamSession;
   result: SessionResult;
   topicTitles: ReadonlyMap<string, string>;
+  examLabel: string;
   onNewExam: () => void;
   onRestoreWorkspace: () => void;
 }) {
   return (
     <section aria-label="Resultado do simulado" className="space-y-5">
-      <div className="rounded-3xl bg-indigo-600 p-6 text-white">
+      <div className="space-y-1 rounded-3xl bg-indigo-600 p-6 text-white">
         <p className="text-sm opacity-80">Desempenho Geral</p>
         <p className="font-display text-4xl font-bold" data-testid="exam-score">
           {result.score}/{result.total}
         </p>
+        {examLabel && (
+          <p className="pt-1 text-xs text-indigo-100" data-testid="exam-report-label">
+            {examLabel}
+          </p>
+        )}
       </div>
 
       {result.topicStats.length > 0 && (
@@ -158,6 +204,7 @@ function Runner({
   session,
   focusMode,
   topicTitles,
+  examLabel,
   onToggleFocusMode,
   onFinished,
   onNewExam,
@@ -166,6 +213,7 @@ function Runner({
   session: ExamSession;
   focusMode: boolean;
   topicTitles: ReadonlyMap<string, string>;
+  examLabel: string;
   onToggleFocusMode: () => void;
   onFinished: (s: ExamSession, r: SessionResult) => void;
   onNewExam: () => void;
@@ -176,6 +224,7 @@ function Runner({
   const [result, setResult] = useState<SessionResult | null>(null);
   const [remaining, setRemaining] = useState(session.remainingSeconds());
   const [paused, setPaused] = useState(session.isPaused);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
     if (result || paused) return;
@@ -199,6 +248,7 @@ function Runner({
         session={session}
         result={result}
         topicTitles={topicTitles}
+        examLabel={examLabel}
         onNewExam={onNewExam}
         onRestoreWorkspace={onRestoreWorkspace}
       />
@@ -287,6 +337,37 @@ function Runner({
       </nav>
 
       <article className="space-y-3 rounded-3xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 text-xs">
+          <span
+            data-testid="exam-session-label"
+            className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-800 ring-1 ring-indigo-200/80"
+          >
+            <MaterialIcon name="tune" className="text-sm" />
+            {examLabel}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {q.discipline && (
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                {q.discipline}
+              </span>
+            )}
+            <button
+              type="button"
+              data-testid="exam-question-id"
+              title="Clique para copiar o ID da questão"
+              onClick={() => {
+                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                  void navigator.clipboard.writeText(q.id);
+                }
+                setCopiedId(q.id);
+                setTimeout(() => setCopiedId((cur) => (cur === q.id ? null : cur)), 1500);
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 transition hover:bg-indigo-50 hover:text-indigo-700 hover:ring-indigo-300"
+            >
+              <span>{copiedId === q.id ? "Copiado!" : q.id}</span>
+            </button>
+          </div>
+        </div>
         {q.associatedText && (
           <div className="rounded-2xl bg-slate-50 p-3 text-sm">
             <RichContent text={q.associatedText} />
@@ -406,6 +487,7 @@ export function ExamTab({
   const [minutes, setMinutes] = useState(15);
   const [feedbackMode, setFeedbackMode] = useState<FeedbackMode>("end_of_exam");
   const [session, setSession] = useState<ExamSession | null>(null);
+  const [activeExamLabel, setActiveExamLabel] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
 
@@ -484,6 +566,7 @@ export function ExamTab({
         session={session}
         focusMode={focusMode}
         topicTitles={topicTitles}
+        examLabel={activeExamLabel}
         onToggleFocusMode={() => onFocusModeChange(!focusMode)}
         onFinished={handleFinished}
         onNewExam={() => {
@@ -515,6 +598,20 @@ export function ExamTab({
         durationSeconds: Math.max(1, minutes) * 60,
         feedbackMode,
       });
+      setActiveExamLabel(
+        buildExamLabel({
+          noticeTitle: selectedNotice?.title,
+          selectionMode,
+          selectedTopicIds: selectedTopics,
+          rawSyllabusText,
+          topicTitles,
+          board,
+          year,
+          sourceFilter,
+          feedbackMode,
+          actualCount: built.questions.length,
+        })
+      );
       setSession(started);
       onFocusModeChange(true);
     } catch (e) {

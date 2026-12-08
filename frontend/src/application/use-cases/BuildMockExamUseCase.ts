@@ -58,7 +58,7 @@ export class BuildMockExamUseCase {
     const set = new Set(q.topicIds);
     if (useLexicalFallback) {
       const text = `${q.discipline}\n${q.statement.raw}`;
-      for (const id of this.matcher.match(text, tree).matchedTopicIds) {
+      for (const id of this.matcher.matchQuestion(text, tree)) {
         set.add(id);
       }
     }

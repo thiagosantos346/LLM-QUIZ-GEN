@@ -33,6 +33,8 @@ export interface BackendQuestionDto {
     readonly alt_text?: string | null;
   }>;
   readonly visual_description?: string | null;
+  readonly discipline?: string | null;
+  readonly edital_topic_id?: string | null;
 }
 
 const STATUS_MAP: Readonly<Record<string, QuestionStatus>> = {
@@ -118,8 +120,8 @@ export function mapBackendQuestion(dto: BackendQuestionDto): ExamQuestion {
     year: dto.year ?? new Date().getFullYear(),
     organ: dto.organ ?? "Concurso",
     role: dto.role ?? "Cargo Geral",
-    discipline: "Extraída (PDF/Web)",
-    topicIds: [],
+    discipline: dto.discipline?.trim() || "Extraída (PDF/Web)",
+    topicIds: dto.edital_topic_id ? [dto.edital_topic_id] : [],
     associatedText: dto.associated_text ?? undefined,
     statement,
     images: (dto.assets ?? []).map((a) => ({
