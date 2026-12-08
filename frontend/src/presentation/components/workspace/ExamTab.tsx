@@ -338,35 +338,55 @@ function Runner({
 
       <article className="space-y-3 rounded-3xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 text-xs">
-          <span
+          <button
+            type="button"
             data-testid="exam-session-label"
-            className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-0.5 font-medium text-indigo-800 ring-1 ring-indigo-200/80"
-          >
-            <MaterialIcon name="tune" className="text-sm" />
-            {examLabel}
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {q.discipline && (
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                {q.discipline}
-              </span>
-            )}
-            <button
-              type="button"
-              data-testid="exam-question-id"
-              title="Clique para copiar o ID da questão"
-              onClick={() => {
-                if (typeof navigator !== "undefined" && navigator.clipboard) {
-                  void navigator.clipboard.writeText(q.id);
+            title="Clique para copiar o label do simulado e o ID da questão"
+            onClick={() => {
+              const payload = `${examLabel} - ${q.id}`;
+              const copy = async () => {
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(payload);
+                  } else {
+                    throw new Error("Clipboard API unavailable");
+                  }
+                } catch {
+                  const ta = document.createElement("textarea");
+                  ta.value = payload;
+                  ta.style.position = "fixed";
+                  ta.style.opacity = "0";
+                  document.body.appendChild(ta);
+                  ta.select();
+                  document.execCommand("copy");
+                  document.body.removeChild(ta);
                 }
-                setCopiedId(q.id);
-                setTimeout(() => setCopiedId((cur) => (cur === q.id ? null : cur)), 1500);
-              }}
-              className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200 transition hover:bg-indigo-50 hover:text-indigo-700 hover:ring-indigo-300"
-            >
-              <span>{copiedId === q.id ? "Copiado!" : q.id}</span>
-            </button>
-          </div>
+              };
+              void copy();
+              setCopiedId(q.id);
+              window.setTimeout(() => setCopiedId((cur) => (cur === q.id ? null : cur)), 1500);
+            }}
+            className={`inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full px-3 py-1 text-left font-medium transition ${
+              copiedId === q.id
+                ? "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300"
+                : "bg-indigo-50 text-indigo-800 ring-1 ring-indigo-200/80 hover:bg-indigo-100/80"
+            }`}
+          >
+            <MaterialIcon
+              name={copiedId === q.id ? "check" : "content_copy"}
+              className="shrink-0 text-[13px]"
+            />
+            <span>{examLabel}</span>
+            <span className="opacity-50">-</span>
+            <span data-testid="exam-question-id" className="font-mono font-semibold">
+              {q.id}
+            </span>
+          </button>
+          {q.discipline && (
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+              {q.discipline}
+            </span>
+          )}
         </div>
         {q.associatedText && (
           <div className="rounded-2xl bg-slate-50 p-3 text-sm">
