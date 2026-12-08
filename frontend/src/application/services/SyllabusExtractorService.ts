@@ -22,6 +22,19 @@ const splitSubtopics = (paragraph: string): string[] =>
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
 
+const TRAILING_CONNECTOR_RE =
+  /(?:,|\b(?:de|da|do|das|dos|e|ou|em|na|no|nas|nos|à|ao|aos|às|a|o|as|os|que|sobre|para|com|por|pelo|pela|entre|nº|n\.º))$/i;
+
+const isContinuationLine = (prevItem: string, nextLine: string): boolean => {
+  if (!prevItem || !nextLine) return false;
+  if (/[.;:]$/.test(prevItem)) return false;
+  if (TRAILING_CONNECTOR_RE.test(prevItem)) return true;
+  // Single-word orphan wrap (e.g. "Informação." after "Política de Segurança da")
+  const words = nextLine.replace(/[.;:]+$/, "").trim().split(/\s+/);
+  if (words.length <= 2 && /^[a-záéíóúâêôãõç]/.test(nextLine)) return true;
+  return false;
+};
+
 /**
  * Deterministic parser that converts raw syllabus text into a hierarchical `SyllabusNode[]` tree.
  * Short mixed-case lines without trailing punctuation become parent blocks; subsequent lines are split into subtopics.
@@ -44,7 +57,12 @@ export class SyllabusExtractorService {
     };
 
     for (const line of lines) {
-      if (isHeadingLine(line)) {
+      const lastItem = current && current.items.length > 0 ? current.items[current.items.length - 1]! : "";
+      if (current && lastItem && isContinuationLine(lastItem, line)) {
+        const merged = `${lastItem} ${line}`;
+        current.items.pop();
+        current.items.push(...splitSubtopics(merged));
+      } else if (isHeadingLine(line)) {
         current = { title: line, items: [] };
         blocks.push(current);
       } else if (!isAllUpper(line)) {
