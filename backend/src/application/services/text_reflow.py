@@ -66,7 +66,10 @@ _NUMERIC_TABLE_ROW_RE = re.compile(r"(?:\b\d+(?:[.,]\d+)?\b\s+){3,}\b\d+(?:[.,]\
 _ISOLATED_MARGIN_NUM_RE = re.compile(r"^\s*\d{1,2}\s*$")
 _TERMINAL_PUNCT_RE = re.compile(r"[\.\?\!\:\;\"”\)\]]$")
 _HYPHEN_END_RE = re.compile(r"([A-Za-zÀ-ÿ]+)-$")
-_INLINE_BROKEN_HYPHEN_RE = re.compile(r"\b([A-Za-zÀ-ÿ]{2,})-\s+([a-zà-ÿ]{2,}|CETO\b)")
+_INLINE_BROKEN_HYPHEN_RE = re.compile(
+    r"\b([A-Za-zÀ-ÿ]{2,})-\s+([a-zà-ÿ]{2,}|CETO\b)"
+    r"|\b([A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,})-\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,})"
+)
 _LEADING_LOWER_RE = re.compile(r"^[a-zà-ÿ,;:\)\]]")
 
 _SECTION_LEAK_RE = re.compile(
@@ -214,7 +217,8 @@ def _reflow_prose_block(block: str) -> str:
     joined = "\n\n".join(p for p in rendered_paragraphs if p.strip()).strip()
 
     def _fix_inline_hyphen(m: re.Match[str]) -> str:
-        left, right = m.group(1), m.group(2)
+        left = m.group(1) or m.group(3) or ""
+        right = m.group(2) or m.group(4) or ""
         if left.lower() in _KEEP_HYPHEN_PREFIXES and right.upper() != "CETO":
             return f"{left}-{right}"
         # Keep enclitic pronouns (e.g. "perde-se", "torna-se", "apresenta-se")
@@ -287,10 +291,26 @@ def _reindent_code_lines(lines: list[str]) -> list[str]:
     return indented
 
 
+_SINGLE_LINE_SQL_RE = re.compile(
+    r"^\s*(?:SELECT|UPDATE|DELETE\s+FROM|INSERT\s+INTO|CREATE\s+TABLE|ALTER\s+TABLE)\s+"
+    r".+\b(?:FROM|SET|WHERE|VALUES|INTO|JOIN)\b.*$",
+    re.IGNORECASE,
+)
+
+
 def wrap_code_blocks(text: str) -> str:
     """Detects contiguous source-code runs (C/C#/Java/JS/Python/SQL) and fences them with ```."""
     if not text or "```" in text:
         return text
+
+    stripped_whole = text.strip()
+    if "\n" not in stripped_whole and _SINGLE_LINE_SQL_RE.match(stripped_whole):
+        repaired_sql = re.sub(
+            r"\b([A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,})-\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ]{2,})",
+            r"\1\2",
+            stripped_whole,
+        )
+        return f"```sql\n{repaired_sql}\n```"
 
     lines = text.splitlines()
     out: list[str] = []
@@ -354,10 +374,13 @@ def reflow_pdf_prose(text: str) -> str:
 
 
 def trim_trailing_section_leak(alt_text: str) -> str:
-    """Trims leaked next-section headers or essay prompts from the end of an alternative."""
-    if not alt_text or len(alt_text) < 40:
+    """Trims leaked next-section headers, divider lines, or essay prompts from alternatives."""
+    if not alt_text:
         return alt_text
-    m = _SECTION_LEAK_RE.search(alt_text)
+    cleaned = re.sub(r"\s*[_—–\-]{6,}\s*$", "", alt_text).strip()
+    if len(cleaned) < 40:
+        return cleaned
+    m = _SECTION_LEAK_RE.search(cleaned)
     if m and m.start() >= 4:
-        return alt_text[: m.start()].strip()
-    return alt_text
+        return cleaned[: m.start()].strip()
+    return cleaned

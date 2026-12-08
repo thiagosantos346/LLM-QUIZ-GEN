@@ -27,13 +27,16 @@ _WATERMARK_LINE_RES = (
     re.compile(r"(?i)^--\s*(?:provas?\s+objetivas?|conhecimentos\s+(?:gerais|b[áa]sicos|espec[íi]ficos))\s*--$"),
     re.compile(r"(?i)^para\s+voc[êe]\s+destacar\s+e\s+conferir\s+o\s+seu\s+gabarito$"),
     re.compile(r"(?i)^aguarde\s+autoriza[çc][ãa]o\s+para\s+virar\s+o\s+caderno"),
+    re.compile(r"^[_—–\-]{6,}$"),
 )
 _INLINE_ALT_SPLIT_RE = re.compile(r"\s+(?=\([A-E]\)\s)")
 _QUESTION_START_RE = re.compile(
     r"^\s*(?:(?:QUEST[ÃA]O|Quest[ãa]o)\s*\d{1,3}\b|\d{1,3}\.\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ“\"(\d]))"
 )
 _ASSOC_START_RE = re.compile(
-    r"(?:(?:Aten[çc][ãa]o\s*:\s*)?As\s+quest[õo]es\s+de\s+n[úu]meros|Texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?|Leia\s+o\s+texto)",
+    r"(?:(?:Aten[çc][ãa]o\s*:\s*)?As\s+quest[õo]es\s+de\s+n[úu]meros"
+    r"|Texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?"
+    r"|(?:Leia|Considere)\s+o\s+texto|Para\s+responder\s+(?:às|as)\s+quest[õo]es)",
     re.IGNORECASE,
 )
 
@@ -76,6 +79,8 @@ def _group_words_into_lines(
     for grp in grouped:
         grp.sort(key=lambda item: item[0])
         text = " ".join(item[4] for item in grp).strip()
+        # Merge adjacent underlined words ("<u>a</u> <u>b</u>" -> "<u>a b</u>")
+        text = re.sub(r"</u>\s+<u>", " ", text)
         if not text:
             continue
         x0 = grp[0][0]
@@ -317,20 +322,36 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
 
             for page_idx, page in enumerate(doc, start=1):
                 table_blocks, table_rects = self._extract_tables(page)
+                icon_table_rects = self._detect_icon_table_rects(
+                    page, xref_pages, geom_pages, total_pages
+                )
+                all_exclude_rects = list(table_rects) + list(icon_table_rects)
                 blocks = self._extract_clean_blocks(
-                    page, repeated_lines, page_idx=page_idx, exclude_rects=table_rects
+                    page, repeated_lines, page_idx=page_idx, exclude_rects=all_exclude_rects
                 )
                 if table_blocks:
                     blocks = self._merge_blocks_with_tables(blocks, table_blocks)
                 text = "\n".join(b.text for b in blocks)
                 raw_page_text = str(page.get_text("text") or "")
-                has_alts = bool(re.search(r"(?m)^\s*(?:\([A-E]\)|[A-E]\))\s+\S", text))
+                has_alts = bool(
+                    re.search(r"(?m)^\s*(?:\([A-E]\)|[A-E]\))(?:\s+\S|\s*$)", text)
+                )
                 has_objective_banner = bool(
-                    re.search(r"(?i)provas?\s+objetivas?", raw_page_text)
+                    re.search(
+                        r"(?i)(?:provas?\s+objetivas?|prova\s+de\s+l[íi]ngua\s+portuguesa)",
+                        raw_page_text,
+                    )
+                )
+                is_cover_or_instr = page_idx <= 3 and bool(
+                    re.search(
+                        r"(?i)(?:instru[çc][õo]es\s+gerais"
+                        r"|este\s+caderno\s+de\s+provas\s+cont[ée]m)",
+                        raw_page_text,
+                    )
                 )
                 if has_alts or has_objective_banner:
                     in_discursive_section = False
-                elif self._is_discursive_marker(raw_page_text):
+                elif not is_cover_or_instr and self._is_discursive_marker(raw_page_text):
                     in_discursive_section = True
                 if in_discursive_section or self._is_non_question_page(page_idx, text):
                     blocks = []
@@ -347,6 +368,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                         geom_pages,
                         total_pages,
                         exclude_rects=table_rects,
+                        icon_table_rects=icon_table_rects,
                     )
                 pages.append(
                     ParsedPage(
@@ -641,18 +663,135 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
     def _merge_blocks_with_tables(
         self, blocks: list[ParsedTextBlock], table_blocks: list[ParsedTextBlock]
     ) -> list[ParsedTextBlock]:
+        is_two_col_page = any(b.column in (1, 2) for b in blocks)
         padded_tables: list[ParsedTextBlock] = []
         for tb in table_blocks:
-            padded_tables.append(
-                ParsedTextBlock(text="", column=tb.column, y0=tb.y0 - 0.05, y1=tb.y0 - 0.05)
+            eff_col = tb.column if is_two_col_page else 0
+            eff_tb = (
+                tb
+                if eff_col == tb.column
+                else ParsedTextBlock(text=tb.text, column=eff_col, y0=tb.y0, y1=tb.y1)
             )
-            padded_tables.append(tb)
             padded_tables.append(
-                ParsedTextBlock(text="", column=tb.column, y0=tb.y1 + 0.05, y1=tb.y1 + 0.05)
+                ParsedTextBlock(text="", column=eff_col, y0=tb.y0 - 0.05, y1=tb.y0 - 0.05)
+            )
+            padded_tables.append(eff_tb)
+            padded_tables.append(
+                ParsedTextBlock(text="", column=eff_col, y0=tb.y1 + 0.05, y1=tb.y1 + 0.05)
             )
         merged = list(blocks) + padded_tables
         merged.sort(key=lambda b: (b.column, b.y0))
         return merged
+
+    def _collect_underline_strokes(self, page: Any) -> list[tuple[float, float, float, float]]:
+        """Extracts thin horizontal non-white vector underline strokes on the page."""
+        strokes: list[tuple[float, float, float, float]] = []
+        try:
+            drawings = page.get_drawings() or []
+        except Exception:
+            return strokes
+        for d in drawings:
+            r = d.get("rect")
+            if r is None:
+                continue
+            rw, rh = float(r.width), float(r.height)
+            if not (6.0 <= rw <= float(page.rect.width) * 0.75 and rh <= 2.2):
+                continue
+            stroke = d.get("color")
+            fill = d.get("fill")
+            if stroke is None and (
+                fill is None or (isinstance(fill, (tuple, list)) and all(c >= 0.95 for c in fill))
+            ):
+                continue
+            strokes.append((float(r.x0), float(r.y0), float(r.x1), float(r.y1)))
+        return strokes
+
+    def _collect_ordinal_positions(self, page: Any, body_sz: float) -> dict[tuple[int, int], str]:
+        """Detects raised superscript 'a'/'o' ordinal spans after digits (e.g. 1a -> 1ª)."""
+        ordinals: dict[tuple[int, int], str] = {}
+        try:
+            d = page.get_text("dict")
+        except Exception:
+            return ordinals
+        for blk in d.get("blocks", ()):
+            if blk.get("type") != 0:
+                continue
+            for ln in blk.get("lines", ()):
+                spans = ln.get("spans", ())
+                for idx in range(1, len(spans)):
+                    prev_s = spans[idx - 1]
+                    cur_s = spans[idx]
+                    cur_txt = str(cur_s.get("text", "")).strip()
+                    prev_txt = str(prev_s.get("text", "")).rstrip()
+                    if cur_txt not in ("a", "o") or not prev_txt or not prev_txt[-1].isdigit():
+                        continue
+                    cur_sz = float(cur_s.get("size", body_sz))
+                    prev_sz = float(prev_s.get("size", body_sz))
+                    cur_y0 = float(cur_s["bbox"][1])
+                    prev_y0 = float(prev_s["bbox"][1])
+                    if cur_sz <= prev_sz - 1.2 and cur_y0 < prev_y0 - 0.6:
+                        ord_char = "ª" if cur_txt == "a" else "º"
+                        key = (round(prev_y0 / 4.0), round(float(cur_s["bbox"][2]) / 6.0))
+                        ordinals[key] = ord_char
+        return ordinals
+
+    def _detect_icon_table_rects(
+        self,
+        page: Any,
+        xref_pages: Counter[int],
+        geom_pages: Counter[tuple[int, int, int, int]],
+        total_pages: int,
+    ) -> list[Any]:
+        """Detects vertical stacks of small UI icons (e.g. LibreOffice icon-matching tables)."""
+        pw = float(page.rect.width)
+        ph = float(page.rect.height)
+        small_rects: list[Any] = []
+        seen_xrefs: set[int] = set()
+        for img_info in page.get_images(full=True):
+            xref = int(img_info[0])
+            if xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
+            if total_pages >= 2 and xref_pages.get(xref, 0) >= 2:
+                continue
+            for rect in page.get_image_rects(xref):
+                rw, rh = float(rect.width), float(rect.height)
+                if float(rect.y1) <= ph * 0.09 or float(rect.y0) >= ph * 0.91:
+                    continue
+                sig = (round(float(rect.x0)), round(float(rect.y0)), round(rw), round(rh))
+                if total_pages >= 2 and geom_pages.get(sig, 0) >= 2:
+                    continue
+                if 14.0 <= rw <= 55.0 and 14.0 <= rh <= 55.0:
+                    small_rects.append(pymupdf.Rect(rect))  # type: ignore[no-untyped-call]
+        if len(small_rects) < 3:
+            return []
+        small_rects.sort(key=lambda r: float(r.y0))
+        clusters: list[list[Any]] = []
+        for r in small_rects:
+            placed = False
+            for cl in clusters:
+                last = cl[-1]
+                if (
+                    abs(float(r.x0) - float(last.x0)) <= 45.0
+                    and (float(r.y0) - float(last.y1)) <= 35.0
+                ):
+                    cl.append(r)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append([r])
+        icon_boxes: list[Any] = []
+        for cl in clusters:
+            if len(cl) < 3:
+                continue
+            y0 = max(ph * 0.07, min(float(r.y0) for r in cl) - 22.0)
+            y1 = min(ph * 0.93, max(float(r.y1) for r in cl) + 8.0)
+            cx = sum((float(r.x0) + float(r.x1)) / 2.0 for r in cl) / len(cl)
+            # Expand across the containing column so the icon + Roman numeral + description are kept
+            x0 = 20.0 if cx < pw * 0.50 else pw * 0.50
+            x1 = pw - 20.0
+            icon_boxes.append(pymupdf.Rect(x0, y0, x1, y1))  # type: ignore[no-untyped-call]
+        return icon_boxes
 
     def _collect_line_styles(self, page: Any) -> tuple[float, dict[int, tuple[bool, bool]]]:
         """Returns (median_body_size, {rounded_y: (is_all_bold, is_small_citation)})."""
@@ -712,6 +851,19 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                     return True
             return False
 
+        body_sz, style_map = self._collect_line_styles(page)
+        underline_strokes = self._collect_underline_strokes(page)
+        ordinal_positions = self._collect_ordinal_positions(page, body_sz)
+
+        def _is_underlined(wx0: float, wy1: float, wx1: float) -> bool:
+            w_width = max(1.0, wx1 - wx0)
+            for sx0, sy0, sx1, _sy1 in underline_strokes:
+                if abs(sy0 - wy1) <= 3.0:
+                    overlap = min(wx1, sx1) - max(wx0, sx0)
+                    if overlap / w_width >= 0.55:
+                        return True
+            return False
+
         raw_words = page.get_text("words") or []
         clean_words: list[tuple[float, float, float, float, str]] = []
         top_margin_words: list[tuple[float, float, float, float, str]] = []
@@ -722,6 +874,26 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 continue
             if _inside_excluded(x0, y0, x1, y1):
                 continue
+            # Restore superscript ordinals (e.g. "1a" -> "1ª", "2o" -> "2º")
+            if (
+                ordinal_positions
+                and len(word) >= 2
+                and word[-1] in ("a", "o")
+                and word[:-1].isdigit()
+            ):
+                yk = round(y0 / 4.0)
+                xk = round(x1 / 6.0)
+                ord_ch = (
+                    ordinal_positions.get((yk, xk))
+                    or ordinal_positions.get((yk, xk - 1))
+                    or ordinal_positions.get((yk, xk + 1))
+                    or ordinal_positions.get((yk - 1, xk))
+                    or ordinal_positions.get((yk + 1, xk))
+                )
+                if ord_ch:
+                    word = f"{word[:-1]}{ord_ch}"
+            if underline_strokes and _is_underlined(x0, y1, x1):
+                word = f"<u>{word}</u>"
             if y1 <= top_cut:
                 top_margin_words.append((x0, y0, x1, y1, word))
                 continue
@@ -729,30 +901,44 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 continue
             clean_words.append((x0, y0, x1, y1, word))
 
-        # Keep top-margin lines only if they explicitly start a question or associated text
-        preserved_top: list[ParsedTextBlock] = []
-        for blk in _group_words_into_lines(top_margin_words, column=0):
-            if _QUESTION_START_RE.match(blk.text) or _ASSOC_START_RE.search(blk.text):
-                preserved_top.append(blk)
-
-        if not clean_words and not preserved_top:
+        if not clean_words and not top_margin_words:
             return []
 
-        # True 2-column detection via vertical gutter measurement (>= 12pt gap across mid_x)
+        # True 2-column detection via vertical gutter measurement (>= 9pt gap across mid_x)
         is_two_col, full_w, col_left, col_right = self._split_two_columns_by_gutter(
             clean_words, mid_x
         )
+
+        # Keep top-margin lines only if they explicitly start a question or associated text,
+        # assigning them to their actual column on 2-column pages
+        preserved_top_0: list[ParsedTextBlock] = []
+        preserved_top_1: list[ParsedTextBlock] = []
+        preserved_top_2: list[ParsedTextBlock] = []
+        if top_margin_words:
+            if is_two_col:
+                tm_left = [w for w in top_margin_words if (w[0] + w[2]) / 2.0 < mid_x]
+                tm_right = [w for w in top_margin_words if (w[0] + w[2]) / 2.0 >= mid_x]
+                for blk in _group_words_into_lines(tm_left, column=1):
+                    if _QUESTION_START_RE.match(blk.text) or _ASSOC_START_RE.search(blk.text):
+                        preserved_top_1.append(blk)
+                for blk in _group_words_into_lines(tm_right, column=2):
+                    if _QUESTION_START_RE.match(blk.text) or _ASSOC_START_RE.search(blk.text):
+                        preserved_top_2.append(blk)
+            else:
+                for blk in _group_words_into_lines(top_margin_words, column=0):
+                    if _QUESTION_START_RE.match(blk.text) or _ASSOC_START_RE.search(blk.text):
+                        preserved_top_0.append(blk)
+
         if is_two_col:
             raw_lines = (
-                preserved_top
-                + _group_words_into_lines(full_w, column=0)
+                _group_words_into_lines(full_w, column=0)
+                + preserved_top_1
                 + _group_words_into_lines(col_left, column=1)
+                + preserved_top_2
                 + _group_words_into_lines(col_right, column=2)
             )
         else:
-            raw_lines = preserved_top + _group_words_into_lines(clean_words, column=0)
-
-        _, style_map = self._collect_line_styles(page)
+            raw_lines = preserved_top_0 + _group_words_into_lines(clean_words, column=0)
 
         # Compute median line spacing per column to preserve real PDF paragraph & stanza breaks
         dys = [
@@ -804,14 +990,18 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                     continue
                 if _is_watermark_line(p_str, repeated_lines):
                     continue
+                # Never keep decorative underlines on question headers ("QUESTÃO 01") or alt labels
+                plain_p = p_str.replace("<u>", "").replace("</u>", "")
+                if _QUESTION_START_RE.match(plain_p) or re.match(r"^\(?[A-E]\)?[\.\)]", plain_p):
+                    p_str = plain_p
                 # Preserve bold titles (e.g. "Acrobata da Dor", "Perfil do Acadêmico")
                 if (
                     is_bold
                     and not is_small
                     and 4 <= len(p_str) <= 75
                     and not p_str.isdigit()
-                    and not _QUESTION_START_RE.match(p_str)
-                    and not re.match(r"^\(?[A-E]\)?[\.\)]", p_str)
+                    and not _QUESTION_START_RE.match(plain_p)
+                    and not re.match(r"^\(?[A-E]\)?[\.\)]", plain_p)
                 ):
                     p_str = f"**{p_str}**"
                 # Keep small-font bibliographic references / URLs visually separated
@@ -1000,7 +1190,9 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         geom_pages: Counter[tuple[int, int, int, int]],
         total_pages: int,
         exclude_rects: list[Any] | None = None,
+        icon_table_rects: list[Any] | None = None,
     ) -> list[AssetReference]:
+        _ = doc
         refs: list[AssetReference] = []
         seen_xrefs: set[int] = set()
         fig_idx = 0
@@ -1008,10 +1200,15 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         ph = float(page.rect.height)
         page_area = max(1.0, pw * ph)
         ex_rects = exclude_rects or []
+        icon_rects = icon_table_rects or []
 
-        for img_info in page.get_images(full=True):
+        raw_imgs = page.get_images(full=True)
+        smask_xrefs = {int(img[1]) for img in raw_imgs if len(img) > 1 and int(img[1]) > 0}
+
+        candidate_rects: list[Any] = list(icon_rects)
+        for img_info in raw_imgs:
             xref = int(img_info[0])
-            if xref in seen_xrefs:
+            if xref in seen_xrefs or xref in smask_xrefs:
                 continue
             seen_xrefs.add(xref)
 
@@ -1022,7 +1219,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             if total_pages >= 2 and xref_pages.get(xref, 0) >= 2:
                 continue
 
-            rect = rects[0]
+            rect = pymupdf.Rect(rects[0])  # type: ignore[no-untyped-call]
             rw, rh = float(rect.width), float(rect.height)
             # Discard header/footer logos and full-page scans/watermarks
             if float(rect.y1) <= ph * 0.09 or float(rect.y0) >= ph * 0.91:
@@ -1044,27 +1241,39 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             clip_text = str(page.get_text("text", clip=rect) or "")
             if "rascunho" in clip_text.lower():
                 continue
+            # Skip tiny icons already captured inside an icon-matching table rect
+            if any(_rects_near(rect, ir, margin=2.0) for ir in icon_rects):
+                continue
+            candidate_rects.append(rect)
 
-            pix: Any = pymupdf.Pixmap(doc, xref)  # type: ignore[no-untyped-call]
-            try:
-                if pix.width < 28 or pix.height < 28:
-                    continue
-                if pix.n - pix.alpha >= 4:
-                    pix = pymupdf.Pixmap(pymupdf.csRGB, pix)  # type: ignore[no-untyped-call]
-                fig_idx += 1
-                filename = f"{exam_uid}_p{page_idx}_fig{fig_idx}.png"
-                pix.save(str(assets_dir / filename))
-                refs.append(
-                    AssetReference(
-                        filename=filename,
-                        url=f"/assets/{filename}",
-                        column=self._column_for_rect(rect, pw),
-                        y0=float(rect.y0),
-                        y1=float(rect.y1),
-                    )
+        # Merge overlapping or nested image rects (e.g. drop-shadow SMask frame + inner photo)
+        merged_rects: list[Any] = []
+        for rect in candidate_rects:
+            merged = False
+            for idx, existing in enumerate(merged_rects):
+                if _rects_near(rect, existing, margin=2.0):
+                    merged_rects[idx] = existing | rect
+                    merged = True
+                    break
+            if not merged:
+                merged_rects.append(rect)
+
+        for rect in merged_rects:
+            clip_pix: Any = page.get_pixmap(clip=rect, dpi=180)
+            if clip_pix.width < 28 or clip_pix.height < 28:
+                continue
+            fig_idx += 1
+            filename = f"{exam_uid}_p{page_idx}_fig{fig_idx}.png"
+            clip_pix.save(str(assets_dir / filename))
+            refs.append(
+                AssetReference(
+                    filename=filename,
+                    url=f"/assets/{filename}",
+                    column=self._column_for_rect(rect, pw),
+                    y0=float(rect.y0),
+                    y1=float(rect.y1),
                 )
-            finally:
-                pix = None
+            )
 
         if fig_idx == 0:
             for rect in _cluster_drawing_rects(page):
@@ -1072,7 +1281,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 if any(_rects_near(rect, tr, margin=4.0) for tr in ex_rects):
                     continue
                 fig_idx += 1
-                clip_pix: Any = page.get_pixmap(clip=rect, dpi=150)
+                clip_pix = page.get_pixmap(clip=rect, dpi=150)
                 filename = f"{exam_uid}_p{page_idx}_fig{fig_idx}.png"
                 clip_pix.save(str(assets_dir / filename))
                 refs.append(

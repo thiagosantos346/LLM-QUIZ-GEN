@@ -32,8 +32,8 @@ export function Formula({ tex, block = false }: { tex: string; block?: boolean }
 }
 
 function InlineFormatting({ text }: { text: string }) {
-  // Split inline code (`...`) and bold (**...**)
-  const tokens = text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g);
+  // Split inline code (`...`), underline (<u>...</u>), and bold (**...**)
+  const tokens = text.split(/(`[^`\n]+`|<u>[^<\n]+<\/u>|\*\*[^*\n]+\*\*)/g);
   return (
     <>
       {tokens.map((part, idx) => {
@@ -45,6 +45,16 @@ function InlineFormatting({ text }: { text: string }) {
             >
               {part.slice(1, -1)}
             </code>
+          );
+        }
+        if (part.startsWith("<u>") && part.endsWith("</u>") && part.length > 7) {
+          return (
+            <u
+              key={idx}
+              className="underline decoration-slate-700 decoration-1 underline-offset-2"
+            >
+              {part.slice(3, -4)}
+            </u>
           );
         }
         if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {

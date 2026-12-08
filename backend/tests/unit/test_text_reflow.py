@@ -254,3 +254,17 @@ def test_segmenter_terminates_alt_e_on_discipline_banners_and_handles_cebraspe_c
     cqs = seg.segment([ceb_page], "ex2", BoardMetadata(board="CEBRASPE", year=2024, role="TI"))
     assert [q.original_number for q in cqs] == [96, 97, 98]
     assert "100 MHz" in cqs[0].statement.raw
+
+
+def test_single_line_sql_fencing_uppercase_hyphen_and_divider_strip() -> None:
+    sql_alt = (
+        "DELETE FROM TRABALHADOR WHERE NOT IN "
+        "(SELECT 1 FROM CONTRATO as c WHERE c.id_trabalhador = TRABA- LHADOR.id);"
+    )
+    fenced = reflow_pdf_prose(sql_alt)
+    assert fenced.startswith("```sql\n")
+    assert "TRABALHADOR.id" in fenced
+    assert "TRABA- LHADOR" not in fenced
+
+    dirty_alt = "a verborragia solene, que ostenta erudição. _________________________"
+    assert trim_trailing_section_leak(dirty_alt) == "a verborragia solene, que ostenta erudição."

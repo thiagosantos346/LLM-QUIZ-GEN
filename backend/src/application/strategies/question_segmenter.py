@@ -20,9 +20,19 @@ from src.domain import (
 )
 
 _ASSOC_HEADER_RE = re.compile(
-    r"(?:(?:Aten[çc][ãa]o\s*:\s*)?As\s+quest[õo]es\s+de\s+n[úu]meros\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+)"
-    r"|Texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+)"
-    r"|Leia\s+o\s+texto(?:\s+abaixo)?\s+para\s+responder\s+(?:às|as)\s+quest[õo]es?\s*(\d+)\s*(?:a|ate|at[ée]|-|e)\s*(\d+))",
+    r"(?:(?:Aten[çc][ãa]o\s*:\s*)?As\s+quest[õo]es\s+de\s+n[úu]meros\s*0*(\d{1,3})\s*(?:a|ate|at[ée]|-|e)\s*0*(\d{1,3})"
+    r"|Texto(?:\s+associado)?\s+(?:para\s+as|às|para\s+a)\s+quest[õo]es?\s*(?:de\s+)?(?:n[úu]meros?\s+)?0*(\d{1,3})\s*(?:a|ate|at[ée]|-|e)\s*0*(\d{1,3})"
+    r"|(?:Leia|Considere)\s+[^.\n]{0,180}?\bpara\s+responder\s+(?:às|as)\s+quest[õo]es?\s*(?:de\s+)?(?:n[úu]meros?\s+)?0*(\d{1,3})\s*(?:a|ate|at[ée]|-|e)\s*0*(\d{1,3})"
+    r"|Para\s+responder\s+(?:às|as)\s+quest[õo]es?\s*(?:de\s+)?(?:n[úu]meros?\s+)?0*(\d{1,3})\s*(?:a|ate|at[ée]|-|e)\s*0*(\d{1,3}))",
+    re.IGNORECASE,
+)
+_PRE_Q_CHROME_RE = re.compile(
+    r"^(?:\*\*)?(?:Prezado\(a\)|Coloque\s+seu\s+n[úu]mero|N[º°o]\s+de\s+Inscri|Nome\s*$|ASSINALE\s+A\s+RESPOSTA|"
+    r"PROVA\s+DE\b|CONHECIMENTOS\s+(?:GERAIS|B[ÁA]SICOS|ESPEC[ÍI]FICOS)|L[ÍI]NGUA\s+PORTUGUESA|Aten[çc][ãa]o\s*:)",
+    re.IGNORECASE,
+)
+_TEXT_REF_RE = re.compile(
+    r"\b(?:texto|autor(?:a)?|cr[ôo]nica|poema|par[áa]grafo|narrador|trecho|obra|leitura|fragmento)\b",
     re.IGNORECASE,
 )
 
@@ -181,13 +191,56 @@ class GenericExamParserStrategy(IExamParserStrategy):
             cur_num = current_q[0]
             return current_alt_count() >= 4 or qnum == cur_num + 1
 
-        for item in lines:
+        pre_q_lines: list[str] = []
+        implicit_opening_text: str | None = None
+        implicit_opening_start_q: int | None = None
+        skip_until_idx = -1
+
+        for idx_ln, item in enumerate(lines):
+            if idx_ln <= skip_until_idx:
+                continue
+
+            # Check single-line or wrapped multi-line (up to 4 lines) associated-text header
             assoc_match = _ASSOC_HEADER_RE.search(item.text)
+            assoc_end_idx = idx_ln
+            if assoc_match is None and item.text.strip():
+                window_parts = [item.text.strip()]
+                for look in range(1, 4):
+                    if idx_ln + look >= len(lines):
+                        break
+                    nxt = lines[idx_ln + look]
+                    if nxt.page_number != item.page_number or nxt.column != item.column:
+                        break
+                    if not nxt.text.strip():
+                        break
+                    window_parts.append(nxt.text.strip())
+                    combined = " ".join(window_parts)
+                    m_win = _ASSOC_HEADER_RE.search(combined)
+                    if m_win:
+                        assoc_match = m_win
+                        assoc_end_idx = idx_ln + look
+                        break
+
             if assoc_match:
                 flush_q()
                 flush_assoc(item.y0)
+                pre_q_lines.clear()
                 g = [grp for grp in assoc_match.groups() if grp is not None]
                 s_n, e_n = int(g[0]), int(g[1])
+                # Skip trailing short header continuation word (e.g. "seguinte." / "abaixo.")
+                if assoc_end_idx + 1 < len(lines):
+                    nxt_after = lines[assoc_end_idx + 1]
+                    if (
+                        nxt_after.page_number == item.page_number
+                        and nxt_after.column == item.column
+                        and re.match(
+                            r"^(?:seguinte|abaixo|a\s+seguir)[\.\:\s]*$",
+                            nxt_after.text.strip(),
+                            re.IGNORECASE,
+                        )
+                    ):
+                        assoc_end_idx += 1
+                skip_until_idx = assoc_end_idx
                 current_assoc = (
                     min(s_n, e_n),
                     max(s_n, e_n),
@@ -203,6 +256,17 @@ class GenericExamParserStrategy(IExamParserStrategy):
                 num = int(q_match.group(1) or q_match.group(3))
                 is_explicit_word = q_match.group(1) is not None
                 if should_start_question(num, strict_progression=not is_explicit_word):
+                    if (
+                        not raw_questions
+                        and current_q is None
+                        and current_assoc is None
+                        and implicit_opening_text is None
+                    ):
+                        cand_pre = "\n".join(pre_q_lines).strip()
+                        if len(cand_pre) >= 250:
+                            implicit_opening_text = cand_pre
+                            implicit_opening_start_q = num
+                    pre_q_lines.clear()
                     flush_assoc(item.y0)
                     flush_q()
                     tail = (
@@ -225,6 +289,17 @@ class GenericExamParserStrategy(IExamParserStrategy):
             if iso_match:
                 num = int(iso_match.group(1))
                 if should_start_question(num, strict_progression=True):
+                    if (
+                        not raw_questions
+                        and current_q is None
+                        and current_assoc is None
+                        and implicit_opening_text is None
+                    ):
+                        cand_pre = "\n".join(pre_q_lines).strip()
+                        if len(cand_pre) >= 250:
+                            implicit_opening_text = cand_pre
+                            implicit_opening_start_q = num
+                    pre_q_lines.clear()
                     flush_assoc(item.y0)
                     flush_q()
                     legacy = set() if item.has_spatial else set(item.page_assets)
@@ -297,9 +372,42 @@ class GenericExamParserStrategy(IExamParserStrategy):
                     current_q[6].update(item.page_assets)
             elif current_assoc is not None:
                 current_assoc[2].append(item.text)
+            elif not raw_questions and not is_cebraspe_board:
+                s_pre = item.text.strip()
+                if _PRE_Q_CHROME_RE.match(s_pre):
+                    if re.match(r"^(?:\*\*)?PROVA\s+DE\b", s_pre, re.IGNORECASE):
+                        pre_q_lines.clear()
+                else:
+                    pre_q_lines.append(item.text)
 
         flush_assoc()
         flush_q()
+
+        # Attach implicit opening text (e.g. FUMARC opening essay before Q1) to consecutive
+        # opening questions that reference the text, stopping at the first explicit assoc block
+        if implicit_opening_text and implicit_opening_start_q is not None:
+            first_explicit_start = min(
+                (b.start_number for b in associated_blocks), default=999
+            )
+            implicit_end = implicit_opening_start_q - 1
+            for q_num, q_lns, *_ in raw_questions:
+                if q_num < implicit_opening_start_q:
+                    continue
+                if q_num >= first_explicit_start or q_num > implicit_opening_start_q + 12:
+                    break
+                joined_q = " ".join(q_lns)
+                if _TEXT_REF_RE.search(joined_q) or q_num <= implicit_opening_start_q + 2:
+                    implicit_end = q_num
+            if implicit_end >= implicit_opening_start_q:
+                associated_blocks.insert(
+                    0,
+                    SharedContextBlock(
+                        start_number=implicit_opening_start_q,
+                        end_number=implicit_end,
+                        text=implicit_opening_text,
+                        assets=(),
+                    ),
+                )
 
         questions: list[ExtractedQuestion] = []
         seen_uid_counts: dict[str, int] = {}

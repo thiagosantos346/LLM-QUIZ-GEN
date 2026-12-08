@@ -11,7 +11,7 @@ type QuestionImage = ExamQuestion["images"][number];
 export function QuestionBody({ question, revealAnswer = false }: { question: ExamQuestion; revealAnswer?: boolean }) {
   const [zoomed, setZoomed] = useState<QuestionImage | null>(null);
   const isLongAssoc = (question.associatedText?.length ?? 0) > 520;
-  const [assocExpanded, setAssocExpanded] = useState(!isLongAssoc);
+  const [assocExpanded, setAssocExpanded] = useState(true);
 
   return (
     <div className="space-y-3 text-sm text-slate-800">
