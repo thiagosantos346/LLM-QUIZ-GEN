@@ -609,30 +609,37 @@ export function ExamTab({
         if (cancelled) return;
         applyData(data);
 
-        // Automatically classify pending questions with the semantic AI model (no manual button needed)
-        const pendingCount = Number(data.pending_count ?? 0);
+        // Automatically classify ALL pending questions in smooth live batches (120/batch)
+        let pendingCount = Number(data.pending_count ?? 0);
         if (pendingCount > 0) {
           setClassifying(true);
           try {
-            const clsRes = await fetch(
-              `/api/v1/public-notices/${encodeURIComponent(noticeId)}/classify`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  board: board || null,
-                  batch_limit: 500,
-                  force: false,
-                }),
-              }
-            );
-            const clsData = (await clsRes.json().catch(() => null)) as Record<string, unknown> | null;
-            if (!cancelled && clsRes.ok && clsData) {
-              applyData(clsData);
-            } else if (!cancelled && !clsRes.ok) {
-              setClsError(
-                String(clsData?.detail ?? `Falha HTTP ${clsRes.status} ao classificar com IA.`)
+            while (!cancelled && pendingCount > 0) {
+              const clsRes = await fetch(
+                `/api/v1/public-notices/${encodeURIComponent(noticeId)}/classify`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    board: board || null,
+                    batch_limit: 120,
+                    force: false,
+                  }),
+                }
               );
+              const clsData = (await clsRes.json().catch(() => null)) as Record<string, unknown> | null;
+              if (cancelled) break;
+              if (!clsRes.ok || !clsData) {
+                setClsError(
+                  String(clsData?.detail ?? `Falha HTTP ${clsRes.status} ao classificar com IA.`)
+                );
+                break;
+              }
+              applyData(clsData);
+              const nextPending = Number(clsData.pending_count ?? 0);
+              const newly = Number(clsData.newly_classified ?? 0);
+              if (nextPending >= pendingCount && newly === 0) break;
+              pendingCount = nextPending;
             }
           } finally {
             if (!cancelled) setClassifying(false);
@@ -879,34 +886,56 @@ export function ExamTab({
           </select>
         </label>
 
-        {selectedNotice && (classifying || clsError || (clsSummary && clsSummary.pending > 0)) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-3.5 py-2.5 text-xs">
-            <div className="space-y-0.5 text-slate-700">
-              <p className="font-semibold text-indigo-900">
-                {classifying
-                  ? "Classificando questões por IA…"
-                  : `Classificação por IA${clsSummary?.modelUsed ? ` (${clsSummary.modelUsed})` : ""}`}
-              </p>
-              {clsSummary && (
-                <p className="text-[11px] text-slate-600">
-                  {clsSummary.classified}/{clsSummary.total} classificadas ({clsSummary.matched} compatíveis
-                  {clsSummary.pending > 0 ? `, ${clsSummary.pending} restantes` : ""})
+        {selectedNotice && (classifying || clsError || (clsSummary && clsSummary.pending > 0)) && (() => {
+          const total = clsSummary?.total ?? 0;
+          const classified = clsSummary?.classified ?? 0;
+          const matched = clsSummary?.matched ?? 0;
+          const pending = clsSummary?.pending ?? 0;
+          const pct = total > 0 ? Math.min(100, Math.round((classified / total) * 100)) : 0;
+          return (
+            <div className="space-y-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-indigo-900">
+                  {classifying
+                    ? `Classificando banco com IA… ${pct}%`
+                    : `Classificação por IA (${pct}% concluída)`}
+                  {clsSummary?.modelUsed ? ` · ${clsSummary.modelUsed}` : ""}
                 </p>
-              )}
-              {clsError && <p className="text-[11px] font-medium text-red-700">{clsError}</p>}
-            </div>
-            {!classifying && clsSummary && clsSummary.pending > 0 && (
-              <button
-                type="button"
-                onClick={() => void runLlmClassification(false)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                <span className="font-mono text-[11px] font-semibold text-indigo-700">
+                  {classified}/{total} analisadas · {matched} deste edital
+                  {pending > 0 ? ` · faltam ${pending}` : ""}
+                </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-valuenow={pct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="h-2 w-full overflow-hidden rounded-full bg-indigo-100"
               >
-                <MaterialIcon name="auto_awesome" className="text-sm" />
-                Classificar restantes ({clsSummary.pending})
-              </button>
-            )}
-          </div>
-        )}
+                <div
+                  className={`h-full rounded-full bg-indigo-600 transition-all duration-300 ${
+                    classifying ? "animate-pulse" : ""
+                  }`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              {clsError && <p className="text-[11px] font-medium text-red-700">{clsError}</p>}
+              {!classifying && pending > 0 && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void runLlmClassification(false)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <MaterialIcon name="auto_awesome" className="text-sm" />
+                    Continuar classificação ({pending} restantes)
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="space-y-3">
           <div className="flex gap-2" role="group" aria-label="Modo de seleção de conteúdo">
