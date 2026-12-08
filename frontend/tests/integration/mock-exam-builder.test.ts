@@ -173,5 +173,22 @@ describe("SyllabusTextMatcherService.matchQuestion precision", () => {
     expect(matcher.matchQuestion(realSw, tree)).toEqual(
       expect.arrayContaining(["eng-sw-1", "eng-sw-2"])
     );
+
+    const legisTree = [
+      new SyllabusNode({
+        id: "legis-inst",
+        title: "Legislação Institucional",
+        children: [
+          new SyllabusNode({ id: "legis-20", title: "Informação" }),
+          new SyllabusNode({ id: "legis-8", title: "Regimento" }),
+        ],
+      }),
+    ];
+    const sanQuestion =
+      "Uma SAN Fibre Channel (SAN FC) usa o protocolo Fibre Channel para transportar informações de status.";
+    const soapQuestion =
+      "O protocolo SOAP é uma especificação da W3C para troca de informações estruturadas em XML.";
+    expect(matcher.matchQuestion(sanQuestion, legisTree)).toEqual([]);
+    expect(matcher.matchQuestion(soapQuestion, legisTree)).toEqual([]);
   });
 });

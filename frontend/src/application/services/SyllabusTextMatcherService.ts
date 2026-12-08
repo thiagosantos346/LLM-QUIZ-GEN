@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 import { SyllabusNode } from "@/domain";
 
@@ -52,6 +52,25 @@ const GENERIC_QUESTION_STEMS = new Set([
   "valor",
   "tipol",
   "quali",
+  "infor",
+  "dados",
+  "estad",
+  "estru",
+  "comun",
+  "funci",
+  "docum",
+  "resol",
+  "regim",
+  "atual",
+  "conhe",
+  "opera",
+  "segur",
+  "prote",
+  "pesso",
+  "inter",
+  "exter",
+  "cargo",
+  "plano",
 ]);
 const STEM = 5;
 const THRESHOLD = 0.6;
@@ -112,12 +131,17 @@ export class SyllabusTextMatcherService {
     const qStems = new Set(stems(norm));
     if (qStems.size === 0) return [];
 
-    const nodes = tree.flatMap((root) => this.flatten(root));
     const matchedIds = new Set<string>();
-    for (const node of nodes) {
-      if (this.questionMatchesNode(node, norm, qStems)) {
+    const visit = (node: SyllabusNode, parentTitle?: string) => {
+      if (this.questionMatchesNode(node, norm, qStems, parentTitle)) {
         matchedIds.add(node.id);
       }
+      for (const child of node.children) {
+        visit(child, node.title);
+      }
+    };
+    for (const root of tree) {
+      visit(root);
     }
     return [...matchedIds];
   }
@@ -129,7 +153,8 @@ export class SyllabusTextMatcherService {
   private questionMatchesNode(
     node: SyllabusNode,
     normalizedQuestion: string,
-    questionStems: ReadonlySet<string>
+    questionStems: ReadonlySet<string>,
+    parentTitle?: string
   ): boolean {
     const title = normalizeText(node.title);
     if (!title) return false;
@@ -137,12 +162,27 @@ export class SyllabusTextMatcherService {
     if (titleStems.length === 0) return false;
 
     const distinctive = titleStems.filter((s) => !GENERIC_QUESTION_STEMS.has(s));
+    if (distinctive.length === 0) return false;
+
+    // A 1-stem orphan child (e.g. broken line-wrap "Informação", "Regimento") must also align
+    // with its parent topic unless the stem is a rare technical term (>= 2 distinctive hits or parent match)
+    if (titleStems.length === 1 && parentTitle) {
+      const parentDistinctive = stems(normalizeText(parentTitle)).filter(
+        (s) => !GENERIC_QUESTION_STEMS.has(s)
+      );
+      if (
+        parentDistinctive.length > 0 &&
+        !parentDistinctive.some((s) => questionStems.has(s))
+      ) {
+        return false;
+      }
+    }
+
     // Exact full title phrase match (requires >= 6 chars and at least one distinctive stem)
-    if (title.length >= 6 && distinctive.length > 0 && ` ${normalizedQuestion} `.includes(` ${title} `)) {
+    if (title.length >= 6 && ` ${normalizedQuestion} `.includes(` ${title} `)) {
       return true;
     }
     // Stem-overlap match requires distinctive domain stems to actually be present
-    if (distinctive.length === 0) return false;
     const distinctiveHits = distinctive.filter((s) => questionStems.has(s)).length;
     if (distinctiveHits === 0) return false;
     // Pure technical list titles (e.g. "Scrum e Kanban", "Java, Python e Go"): matching any distinctive term suffices

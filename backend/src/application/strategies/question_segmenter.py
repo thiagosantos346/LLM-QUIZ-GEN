@@ -150,10 +150,13 @@ class GenericExamParserStrategy(IExamParserStrategy):
                     )
                 current_assoc = None
 
+        last_q_num = 0
+
         def flush_q() -> None:
-            nonlocal current_q
+            nonlocal current_q, last_q_num
             if current_q is not None:
                 num, buf, pg, col, y0, has_sp, legacy_assets = current_q
+                last_q_num = max(last_q_num, num)
                 raw_questions.append(
                     (
                         num,
@@ -181,15 +184,23 @@ class GenericExamParserStrategy(IExamParserStrategy):
                     found.add((m_a.group(1) or m_a.group(2)).upper())
             return len(found)
 
-        def should_start_question(qnum: int, strict_progression: bool) -> bool:
+        def should_start_question(
+            qnum: int, strict_progression: bool, isolated_digit: bool = False
+        ) -> bool:
             if not (1 <= qnum <= 150):
                 return False
-            if current_q is None:
+            ref_num = current_q[0] if current_q is not None else last_q_num
+            if ref_num == 0:
                 return True
             if not strict_progression:
                 return True
-            cur_num = current_q[0]
-            return current_alt_count() >= 4 or qnum == cur_num + 1
+            if isolated_digit:
+                # Bare isolated digits (e.g. a floating fraction numerator "2" before Q20)
+                # must strictly advance forward from the last seen question number
+                return ref_num < qnum <= ref_num + 5
+            if current_q is None:
+                return qnum > ref_num
+            return (current_alt_count() >= 4 and qnum > ref_num) or qnum == ref_num + 1
 
         pre_q_lines: list[str] = []
         implicit_opening_text: str | None = None
@@ -288,7 +299,10 @@ class GenericExamParserStrategy(IExamParserStrategy):
             iso_match = _QUESTION_ISOLATED_RE.match(item.text)
             if iso_match:
                 num = int(iso_match.group(1))
-                if should_start_question(num, strict_progression=True):
+                is_bare_digit = item.text.strip().isdigit()
+                if should_start_question(
+                    num, strict_progression=True, isolated_digit=is_bare_digit
+                ):
                     if (
                         not raw_questions
                         and current_q is None

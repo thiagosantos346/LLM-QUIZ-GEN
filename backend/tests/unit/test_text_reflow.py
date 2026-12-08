@@ -268,3 +268,37 @@ def test_single_line_sql_fencing_uppercase_hyphen_and_divider_strip() -> None:
 
     dirty_alt = "a verborragia solene, que ostenta erudição. _________________________"
     assert trim_trailing_section_leak(dirty_alt) == "a verborragia solene, que ostenta erudição."
+
+
+def test_segmenter_ignores_floating_fraction_numerator_before_q20() -> None:
+    from src.application.strategies.question_segmenter import TwoColumnExamParserStrategy
+    from src.domain import BoardMetadata, ParsedPage, ParsedTextBlock
+
+    seg = TwoColumnExamParserStrategy()
+    page = ParsedPage(
+        page_number=1,
+        markdown_text="",
+        blocks=(
+            ParsedTextBlock(text="19. Questão dezenove completa.", column=0, y0=10.0, y1=20.0),
+            ParsedTextBlock(text="(A) 1.", column=0, y0=22.0, y1=32.0),
+            ParsedTextBlock(text="(B) 2.", column=0, y0=34.0, y1=44.0),
+            ParsedTextBlock(text="(C) 3.", column=0, y0=46.0, y1=56.0),
+            ParsedTextBlock(text="(D) 4.", column=0, y0=58.0, y1=68.0),
+            ParsedTextBlock(text="(E) 5.", column=0, y0=70.0, y1=80.0),
+            ParsedTextBlock(text="2", column=0, y0=95.0, y1=102.0),
+            ParsedTextBlock(
+                text="20. O cadastro dos pacientes indica que 2/5 eram homens.",
+                column=0,
+                y0=104.0,
+                y1=114.0,
+            ),
+            ParsedTextBlock(text="(A) 420.", column=0, y0=120.0, y1=130.0),
+            ParsedTextBlock(text="(B) 520.", column=0, y0=132.0, y1=142.0),
+            ParsedTextBlock(text="(C) 490.", column=0, y0=144.0, y1=154.0),
+            ParsedTextBlock(text="(D) 380.", column=0, y0=156.0, y1=166.0),
+            ParsedTextBlock(text="(E) 350.", column=0, y0=168.0, y1=178.0),
+        ),
+    )
+    qs = seg.segment([page], "ex3", BoardMetadata(board="FCC", year=2015, role="TI"))
+    assert [q.original_number for q in qs] == [19, 20]
+    assert [q.uid for q in qs] == ["ex3-q19", "ex3-q20"]
