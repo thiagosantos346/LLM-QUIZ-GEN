@@ -48,32 +48,20 @@ export class BuildMockExamUseCase {
 
   /**
    * Resolves which topic ids from `tree` a question belongs to:
-   * 1. Persisted LLM semantic classifications (ground truth when available — including explicit NONE/null);
-   * 2. Direct `topicIds` on the question;
-   * 3. Lexical fallback only when no LLM classification exists for this notice yet.
+   * - When a PublicNotice (`customTree`) is selected, uses ONLY semantic AI classifications
+   *   persisted in SQLite (plus direct `topicIds`) — never lexical stopword guessing.
    */
   private resolveQuestionTopics(
     q: ExamQuestion,
-    tree: readonly SyllabusNode[],
-    useLexicalFallback: boolean,
+    _tree: readonly SyllabusNode[],
+    _useLexicalFallback: boolean,
     llmClassifications?: ReadonlyMap<string, string | null>
   ): ReadonlySet<string> {
-    if (llmClassifications && llmClassifications.size > 0) {
-      if (llmClassifications.has(q.id)) {
-        const assigned = llmClassifications.get(q.id);
-        return assigned ? new Set([assigned]) : new Set();
-      }
-      // Notice already has LLM classifications: do not silently pollute with unverified lexical guesses
-      return new Set(q.topicIds);
+    if (llmClassifications && llmClassifications.has(q.id)) {
+      const assigned = llmClassifications.get(q.id);
+      return assigned ? new Set([assigned]) : new Set();
     }
-    const set = new Set(q.topicIds);
-    if (useLexicalFallback) {
-      const text = `${q.discipline}\n${q.statement.raw}`;
-      for (const id of this.matcher.matchQuestion(text, tree)) {
-        set.add(id);
-      }
-    }
-    return set;
+    return new Set(q.topicIds);
   }
 
   /** Number of available questions per syllabus node (parents aggregate their descendants, no double counting). */

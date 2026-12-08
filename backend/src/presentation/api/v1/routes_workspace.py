@@ -17,7 +17,7 @@ router = APIRouter(tags=["workspace"])
 
 class ClassifyNoticePayload(BaseModel):
     board: str | None = None
-    batch_limit: int = Field(default=90, ge=1, le=500)
+    batch_limit: int = Field(default=500, ge=1, le=2000)
     force: bool = False
 
 

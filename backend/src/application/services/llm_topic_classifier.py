@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""LLM-powered semantic classifier mapping exam questions to a PublicNotice's syllabus axes."""
+"""Semantic LLM/Embedding classifier mapping exam questions to a PublicNotice's syllabus axes."""
 
 from __future__ import annotations
 
 import json
+import math
+import re
 from datetime import UTC, datetime
 from typing import Any
+
+import httpx
 
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.domain import ExtractedQuestion, IQuestionRepository, LlmProfile, PipelineRole
@@ -13,33 +17,100 @@ from src.infrastructure.llm.openai_structured_generator import _strip_json_fence
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleClientFactory
 from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
 
-_BATCH_SIZE = 15
+_CHAT_BATCH_SIZE = 5
+_EMBED_BATCH_SIZE = 64
+_MIN_EMBED_SIMILARITY = 0.56
+
+# Out-of-domain contrast prototypes (included ONLY when the notice itself does not cover that area)
+_CONTRAST_PROTOTYPES: tuple[tuple[str, str, str], ...] = (
+    (
+        "ti",
+        r"(?:tecnologia\s+da\s+informa|engenharia\s+de\s+software|banco\s+de\s+dados|redes|devops|seguran[cç]a\s+da\s+informa|desenvolvimento\s+de\s+sistemas)",
+        "Tecnologia da Informação: redes de computadores, protocolo TCP IP, SAN Fibre Channel, "
+        "SQL, banco de dados relacional, programação Java Python C#, SOAP XML REST API, "
+        "engenharia de software, Scrum, Linux, Windows Server, segurança de redes, firewall",
+    ),
+    (
+        "portugues",
+        r"(?:l[ií]ngua\s+portuguesa|portugu[eê]s|reda[cç][aã]o)",
+        "Língua Portuguesa: interpretação de texto, gramática, acentuação gráfica, crase, "
+        "concordância verbal e nominal, regência, pontuação, morfologia, sintaxe, redação oficial",
+    ),
+    (
+        "matematica",
+        r"(?:matem[aá]tica|racioc[ií]nio\s+l[oó]gico|estat[ií]stica)",
+        "Matemática e Raciocínio Lógico: lógica proposicional, tabela verdade, probabilidade, "
+        "análise combinatória, porcentagem, juros compostos, frações, equações, geometria",
+    ),
+    (
+        "ambiental",
+        r"(?:meio\s+ambiente|ambiental|res[ií]duos|sustentabilidade)",
+        "Meio Ambiente e Sustentabilidade: Política Nacional de Resíduos Sólidos PNRS, "
+        "coleta seletiva, logística reversa, reciclagem, licenciamento ambiental",
+    ),
+    (
+        "direito_geral",
+        r"(?:direito\s+(?:penal|civil|trabalho|processual)|legisla[cç][aã]o|constitui[cç][aã]o|administrativo)",
+        "Direito e Legislação: Direito Constitucional, Direito Administrativo, atos, "
+        "licitações, servidores públicos, improbidade administrativa, Direito do Trabalho, CLT",
+    ),
+)
 
 
-def _build_axes_catalog(nodes: list[dict[str, Any]]) -> tuple[str, set[str]]:
-    lines: list[str] = []
-    valid_ids: set[str] = set()
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(x * x for x in b))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    return dot / (na * nb)
+
+
+def _build_axes_specs(nodes: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
+    """Returns [(axis_id, axis_title, rich_description)] for every root axis in the notice."""
+    specs: list[tuple[str, str, str]] = []
     for root in nodes:
         rid = str(root.get("id", "")).strip()
         title = str(root.get("title", "")).strip()
         if not rid or not title:
             continue
-        valid_ids.add(rid)
         children = root.get("children") or []
         sub_preview = "; ".join(
             str(c.get("title", "")).strip()
-            for c in children[:6]
+            for c in children[:10]
             if str(c.get("title", "")).strip()
         )
-        if sub_preview:
-            lines.append(f'- "{rid}": {title} (ex.: {sub_preview[:240]})')
-        else:
-            lines.append(f'- "{rid}": {title}')
-    return "\n".join(lines), valid_ids
+        desc = f"{title}: {sub_preview[:420]}" if sub_preview else title
+        specs.append((rid, title, desc))
+    return specs
+
+
+def _discover_ollama_embed_endpoint(profile: LlmProfile | None) -> tuple[str, str] | None:
+    """Finds an available Ollama embedding model (e.g. nomic-embed-text) on the local daemon."""
+    candidates: list[str] = []
+    if profile is not None and profile.kind == "ollama" and profile.base_url:
+        base = re.sub(r"/v1/?$", "", profile.base_url.rstrip("/"))
+        candidates.append(base)
+    if "http://127.0.0.1:11434" not in candidates:
+        candidates.append("http://127.0.0.1:11434")
+
+    for base in candidates:
+        try:
+            resp = httpx.get(f"{base}/api/tags", timeout=2.0)
+            if resp.status_code != 200:
+                continue
+            models = [str(m.get("name", "")) for m in resp.json().get("models", [])]
+            for m in models:
+                low = m.lower()
+                if any(k in low for k in ("embed", "nomic", "bge", "mxbai", "minilm")):
+                    return base, m
+        except Exception:
+            continue
+    return None
 
 
 class LlmQuestionTopicClassifier:
-    """Classifies real exam questions against a PublicNotice's axes using the configured LLM."""
+    """Classifies exam questions against a PublicNotice's axes via semantic embeddings or LLM."""
 
     def __init__(
         self,
@@ -48,11 +119,13 @@ class LlmQuestionTopicClassifier:
         question_repo: IQuestionRepository,
         role_router: RoleBasedLlmRouter,
         client_factory: OpenAiCompatibleClientFactory | None = None,
+        prefer_ollama_embeddings: bool = True,
     ) -> None:
         self._notices = notices_repo
         self._questions = question_repo
         self._router = role_router
         self._factory = client_factory or OpenAiCompatibleClientFactory()
+        self._prefer_ollama_embeddings = prefer_ollama_embeddings
 
     def _resolve_profile(self) -> LlmProfile | None:
         for role in (PipelineRole.BLIND_SOLVER, PipelineRole.GENERATION):
@@ -91,22 +164,15 @@ class LlmQuestionTopicClassifier:
         notice_id: str,
         *,
         board: str | None = None,
-        batch_limit: int = 90,
+        batch_limit: int = 500,
         force: bool = False,
     ) -> dict[str, Any]:
         notice = self._notices.get_by_id(notice_id)
         if notice is None:
             raise ValueError(f"Edital '{notice_id}' não encontrado.")
 
-        profile = self._resolve_profile()
-        if profile is None:
-            raise RuntimeError(
-                "Nenhum perfil de LLM configurado. Configure um modelo (local ou remoto) "
-                "em Configurações de IA para classificar questões."
-            )
-
-        axes_catalog, valid_ids = _build_axes_catalog(notice.get("extracted_nodes") or [])
-        if not valid_ids:
+        axes_specs = _build_axes_specs(notice.get("extracted_nodes") or [])
+        if not axes_specs:
             raise ValueError("Este edital não possui eixos/tópicos extraídos.")
 
         if force:
@@ -121,68 +187,153 @@ class LlmQuestionTopicClassifier:
         pending = [q for q in all_qs if q.uid not in existing]
         to_process = pending[: max(1, batch_limit)]
 
+        profile = self._resolve_profile()
+        embed_target = (
+            _discover_ollama_embed_endpoint(profile) if self._prefer_ollama_embeddings else None
+        )
+
         newly_classified = 0
+        model_used = ""
         now_iso = datetime.now(UTC).isoformat()
 
-        for i in range(0, len(to_process), _BATCH_SIZE):
-            chunk = to_process[i : i + _BATCH_SIZE]
-            batch_result = self._classify_batch(
-                profile=profile,
-                notice_title=str(notice.get("title", "")),
-                axes_catalog=axes_catalog,
-                valid_ids=valid_ids,
-                questions=chunk,
+        if embed_target is not None:
+            ollama_base, embed_model = embed_target
+            model_used = embed_model
+            newly_classified = self._classify_via_ollama_embeddings(
+                notice_id=notice_id,
+                ollama_base=ollama_base,
+                embed_model=embed_model,
+                axes_specs=axes_specs,
+                questions=to_process,
+                now_iso=now_iso,
             )
-            self._notices.save_classifications(
-                notice_id,
-                batch_result,
-                model_name=profile.model_id,
-                classified_at=now_iso,
-            )
-            newly_classified += len(batch_result)
+        else:
+            if profile is None:
+                raise RuntimeError(
+                    "Nenhum modelo de IA disponível. Inicie o Ollama local ou configure um "
+                    "perfil de LLM em Configurações de IA."
+                )
+            model_used = profile.model_id
+            for i in range(0, len(to_process), _CHAT_BATCH_SIZE):
+                chunk = to_process[i : i + _CHAT_BATCH_SIZE]
+                batch_result = self._classify_batch_via_chat(
+                    profile=profile,
+                    notice_title=str(notice.get("title", "")),
+                    axes_specs=axes_specs,
+                    questions=chunk,
+                )
+                self._notices.save_classifications(
+                    notice_id,
+                    batch_result,
+                    model_name=model_used,
+                    classified_at=now_iso,
+                )
+                newly_classified += len(batch_result)
 
         summary = self.get_summary(notice_id, board=board)
         summary["newly_classified"] = newly_classified
-        summary["model_used"] = profile.model_id
+        summary["model_used"] = model_used
         return summary
 
-    def _classify_batch(
+    def _classify_via_ollama_embeddings(
+        self,
+        *,
+        notice_id: str,
+        ollama_base: str,
+        embed_model: str,
+        axes_specs: list[tuple[str, str, str]],
+        questions: list[ExtractedQuestion],
+        now_iso: str,
+    ) -> int:
+        if not questions:
+            return 0
+
+        all_titles_blob = " ".join(title for _, title, _ in axes_specs)
+        active_contrasts = [
+            desc
+            for _key, cover_re, desc in _CONTRAST_PROTOTYPES
+            if not re.search(cover_re, all_titles_blob, re.IGNORECASE)
+        ]
+
+        axis_ids = [aid for aid, _, _ in axes_specs]
+        axis_texts = [desc for _, _, desc in axes_specs]
+        proto_texts = axis_texts + active_contrasts
+
+        proto_resp = httpx.post(
+            f"{ollama_base}/api/embed",
+            json={"model": embed_model, "input": proto_texts},
+            timeout=60.0,
+        )
+        proto_resp.raise_for_status()
+        proto_vecs: list[list[float]] = proto_resp.json()["embeddings"]
+        axis_vecs = proto_vecs[: len(axis_ids)]
+        contrast_vecs = proto_vecs[len(axis_ids) :]
+
+        total_saved = 0
+        for i in range(0, len(questions), _EMBED_BATCH_SIZE):
+            chunk = questions[i : i + _EMBED_BATCH_SIZE]
+            q_texts = [q.statement.raw[:420] for q in chunk]
+            q_resp = httpx.post(
+                f"{ollama_base}/api/embed",
+                json={"model": embed_model, "input": q_texts},
+                timeout=60.0,
+            )
+            q_resp.raise_for_status()
+            q_vecs: list[list[float]] = q_resp.json()["embeddings"]
+
+            batch_map: dict[str, str | None] = {}
+            for q, qv in zip(chunk, q_vecs, strict=False):
+                axis_scores = [
+                    (_cosine_similarity(qv, av), aid)
+                    for av, aid in zip(axis_vecs, axis_ids, strict=False)
+                ]
+                axis_scores.sort(reverse=True)
+                best_axis_score, best_axis_id = axis_scores[0]
+                best_contrast = max(
+                    (_cosine_similarity(qv, cv) for cv in contrast_vecs),
+                    default=0.0,
+                )
+                if best_axis_score < _MIN_EMBED_SIMILARITY or best_contrast >= best_axis_score:
+                    batch_map[q.uid] = None
+                else:
+                    batch_map[q.uid] = best_axis_id
+
+            self._notices.save_classifications(
+                notice_id,
+                batch_map,
+                model_name=embed_model,
+                classified_at=now_iso,
+            )
+            total_saved += len(batch_map)
+        return total_saved
+
+    def _classify_batch_via_chat(
         self,
         *,
         profile: LlmProfile,
         notice_title: str,
-        axes_catalog: str,
-        valid_ids: set[str],
+        axes_specs: list[tuple[str, str, str]],
         questions: list[ExtractedQuestion],
     ) -> dict[str, str | None]:
+        idx_to_id = {idx: aid for idx, (aid, _, _) in enumerate(axes_specs, start=1)}
+        valid_ids = set(idx_to_id.values())
+        axes_lines = "\n".join(
+            f"{idx} = {title} ({desc[:140]})"
+            for idx, (_, title, desc) in enumerate(axes_specs, start=1)
+        )
         items_payload = [
-            {
-                "uid": q.uid,
-                "board": q.metadata.board,
-                "discipline": q.discipline or "",
-                "statement": q.statement.raw[:380],
-            }
+            {"uid": q.uid, "statement": q.statement.raw[:320]}
             for q in questions
         ]
         system_msg = (
-            "Você é um classificador rigoroso de questões de concursos públicos brasileiros. "
-            "Sua tarefa é associar cada questão ao EXATO eixo (topic_id) do edital informado, "
-            'ou retornar "NONE" se a questão NÃO pertencer a nenhum eixo deste edital.\n'
-            "REGRAS ESTRITAS:\n"
-            "1. Avalie o ASSUNTO REAL cobrado pela questão, ignorando palavras soltas.\n"
-            "2. Questões de TI (redes, SQL, programação, sistemas operacionais, governança de TI, "
-            "engenharia de software, segurança de redes) NÃO pertencem a 'Língua Portuguesa', "
-            "'Matemática' ou 'Legislação Institucional' — responda 'NONE' se o edital não tiver "
-            "o eixo técnico correspondente.\n"
-            "3. Questões de Português, Direito, Ética ou Resíduos Sólidos NÃO pertencem a eixos "
-            "de TI — responda 'NONE'.\n"
-            '4. Retorne APENAS JSON válido no formato: '
-            '{"results": [{"uid": "...", "topic_id": "<id ou NONE>"}]}'
+            "Você classifica questões de concurso nos eixos do edital abaixo. "
+            "Retorne 0 se a questão NÃO pertencer a nenhum eixo deste edital. "
+            'Responda APENAS JSON válido: {"results": [{"uid": "...", "axis": 0}]}.'
         )
         user_msg = (
             f"Edital: {notice_title}\n"
-            f"Eixos válidos deste edital:\n{axes_catalog}\n\n"
-            f"Questões para classificar:\n{json.dumps(items_payload, ensure_ascii=False)}"
+            f"0 = NENHUM (fora deste edital)\n{axes_lines}\n\n"
+            f"Questões:\n{json.dumps(items_payload, ensure_ascii=False)}"
         )
 
         client = self._factory.create(profile)
@@ -193,20 +344,47 @@ class LlmQuestionTopicClassifier:
                 {"role": "user", "content": user_msg},
             ],
             temperature=0.0,
-            max_tokens=1200,
+            max_tokens=2048,
         )
         raw_content = str(completion.choices[0].message.content or "")
         cleaned = _strip_json_fences(raw_content)
-        parsed = json.loads(cleaned)
-        raw_results = parsed.get("results", []) if isinstance(parsed, dict) else []
-
         resolved: dict[str, str | None] = {q.uid: None for q in questions}
-        for entry in raw_results:
-            if not isinstance(entry, dict):
-                continue
-            uid = str(entry.get("uid", "")).strip()
-            if uid not in resolved:
-                continue
-            tid = str(entry.get("topic_id", "")).strip()
-            resolved[uid] = tid if tid in valid_ids else None
+        if not cleaned:
+            return resolved
+
+        try:
+            parsed = json.loads(cleaned)
+        except json.JSONDecodeError:
+            return resolved
+
+        def _resolve_val(val: Any) -> str | None:
+            if isinstance(val, int):
+                return idx_to_id.get(val)
+            if isinstance(val, str):
+                s = val.strip()
+                if s.isdigit():
+                    return idx_to_id.get(int(s))
+                if s in valid_ids:
+                    return s
+            return None
+
+        if isinstance(parsed, dict):
+            raw_results = parsed.get("results")
+            if isinstance(raw_results, list):
+                for entry in raw_results:
+                    if not isinstance(entry, dict):
+                        continue
+                    uid = str(entry.get("uid", "")).strip()
+                    if uid in resolved:
+                        raw_t = entry.get("axis", entry.get("topic_id", entry.get("category")))
+                        resolved[uid] = _resolve_val(raw_t)
+            else:
+                for uid, val in parsed.items():
+                    if uid not in resolved:
+                        continue
+                    if isinstance(val, dict):
+                        raw_t = val.get("axis", val.get("topic_id", val.get("category")))
+                        resolved[uid] = _resolve_val(raw_t)
+                    else:
+                        resolved[uid] = _resolve_val(val)
         return resolved

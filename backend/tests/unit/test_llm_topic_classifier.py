@@ -118,6 +118,7 @@ def test_llm_question_topic_classifier_persists_matches_and_none(tmp_path: Path)
         question_repo=questions,
         role_router=router,
         client_factory=fake_factory,  # type: ignore[arg-type]
+        prefer_ollama_embeddings=False,
     )
 
     res = classifier.classify_notice("edital-geral", board="FCC", batch_limit=20)
