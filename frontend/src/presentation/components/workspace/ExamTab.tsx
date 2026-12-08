@@ -113,13 +113,22 @@ function ExamReport({
   onNewExam: () => void;
   onRestoreWorkspace: () => void;
 }) {
+  const totalPct = result.total > 0 ? Math.round((result.score / result.total) * 100) : 0;
   return (
     <section aria-label="Resultado do simulado" className="space-y-5">
       <div className="space-y-1 rounded-3xl bg-indigo-600 p-6 text-white">
         <p className="text-sm opacity-80">Desempenho Geral</p>
-        <p className="font-display text-4xl font-bold" data-testid="exam-score">
-          {result.score}/{result.total}
-        </p>
+        <div className="flex flex-wrap items-baseline gap-3">
+          <p className="font-display text-4xl font-bold" data-testid="exam-score">
+            {result.score}/{result.total}
+          </p>
+          <span
+            data-testid="exam-percentage"
+            className="rounded-full bg-white/15 px-3 py-1 font-display text-lg font-semibold text-white ring-1 ring-white/25"
+          >
+            {totalPct}%
+          </span>
+        </div>
         {examLabel && (
           <p className="pt-1 text-xs text-indigo-100" data-testid="exam-report-label">
             {examLabel}
@@ -160,7 +169,39 @@ function ExamReport({
               Questão {i + 1} · {item.isCorrect ? "Acertou" : item.chosen ? "Errou" : "Em branco"}
             </h3>
             <RichContent text={q.statement.raw} className="text-sm" />
-            <p className="text-sm">
+            <ul className="space-y-1.5 pt-1">
+              {q.alternatives.items.map((a) => {
+                const isCorrectAlt = a.letter === item.correct;
+                const isChosenWrong = item.chosen === a.letter && !item.isCorrect;
+                const isChosenCorrect = item.chosen === a.letter && item.isCorrect;
+                return (
+                  <li
+                    key={a.letter}
+                    className={`flex items-start gap-2 rounded-xl px-3 py-2 text-sm ring-1 ${
+                      isCorrectAlt
+                        ? "bg-emerald-100/90 text-emerald-950 ring-emerald-400"
+                        : isChosenWrong
+                        ? "bg-red-100/90 text-red-950 ring-red-400"
+                        : "bg-white/80 text-slate-700 ring-slate-200"
+                    }`}
+                  >
+                    <span className="shrink-0 font-display font-bold">{a.letter})</span>
+                    <RichContent text={a.text.raw} className="min-w-0 flex-1" />
+                    {isCorrectAlt && (
+                      <span className="shrink-0 rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] font-semibold text-white">
+                        {isChosenCorrect ? "Sua resposta · Correta" : "Correta"}
+                      </span>
+                    )}
+                    {isChosenWrong && (
+                      <span className="shrink-0 rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                        Sua resposta
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="text-xs text-slate-600">
               Sua resposta: <b>{item.chosen ?? "—"}</b> · Gabarito: <b>{item.correct}</b>
             </p>
             {item.explanation && (
@@ -467,14 +508,23 @@ function Runner({
         >
           Anterior
         </button>
-        <button
-          type="button"
-          disabled={index === session.questions.length - 1}
-          onClick={() => setIndex(index + 1)}
-          className="rounded-full bg-white px-4 py-2 text-sm ring-1 ring-slate-300 disabled:opacity-40"
-        >
-          Próxima
-        </button>
+        {index === session.questions.length - 1 ? (
+          <button
+            type="button"
+            onClick={finishNow}
+            className="rounded-full bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+          >
+            Finalizar
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setIndex(index + 1)}
+            className="rounded-full bg-white px-4 py-2 text-sm ring-1 ring-slate-300 hover:bg-slate-50"
+          >
+            Próxima
+          </button>
+        )}
       </div>
     </section>
   );
