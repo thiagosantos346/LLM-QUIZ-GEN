@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -655,6 +657,9 @@ class InspectPairCategoriesUseCase:
         return results
 
 
+_RAG_BG_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rag-index")
+
+
 class ExtractPairQuestionsUseCase:
     """Phase 3: Selective extraction by category + 1:1 answer key + RAG syllabus labeling."""
 
@@ -769,10 +774,9 @@ class ExtractPairQuestionsUseCase:
             )
 
         self._questions.save_many(filtered)
-        try:
-            self._rag_index.index_subset(filtered)
-        except Exception:
-            self._rag_index.warm_lexical_index()
+        self._rag_index.warm_lexical_index()
+        if filtered:
+            _RAG_BG_EXECUTOR.submit(self._index_subset_bg, list(filtered))
 
         # RAG syllabus labeling against selected or active PublicNotice
         labeled_count = 0
@@ -818,6 +822,10 @@ class ExtractPairQuestionsUseCase:
             selected_categories=chosen_names or [c.name for c in categories],
             questions=filtered,
         )
+
+    def _index_subset_bg(self, questions: list[ExtractedQuestion]) -> None:
+        with contextlib.suppress(Exception):
+            self._rag_index.index_subset(questions)
 
     def _resolve_notice(self, public_notice_id: str | None) -> dict[str, Any] | None:
         notices = self._notices.list_all()

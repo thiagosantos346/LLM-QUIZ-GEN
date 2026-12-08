@@ -6,6 +6,7 @@ const nextConfig: NextConfig = {
   partialPrefetching: true,
   experimental: {
     proxyClientMaxBodySize: "200mb",
+    proxyTimeout: 180_000,
   },
   async rewrites() {
     const backendUrl = (process.env.BACKEND_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");

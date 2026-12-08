@@ -350,6 +350,35 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             doc.close()
         return pages
 
+    def _has_table_grid_primitives(self, page: Any, top_cut: float, bot_cut: float) -> bool:
+        """Cheap pre-filter (<1ms) to skip slow page.find_tables() on pages without grid lines."""
+        try:
+            drawings = page.get_drawings() or []
+        except Exception:
+            return False
+        if len(drawings) < 3 or len(drawings) > 1500:
+            return False
+        grid_count = 0
+        for d in drawings:
+            r = d.get("rect")
+            if r is None or float(r.y1) <= top_cut or float(r.y0) >= bot_cut:
+                continue
+            stroke = d.get("color")
+            fill = d.get("fill")
+            if stroke is None and (
+                fill is None or (isinstance(fill, (tuple, list)) and all(c >= 0.95 for c in fill))
+            ):
+                continue
+            rw, rh = float(r.width), float(r.height)
+            is_hline = rw >= 25.0 and rh <= 3.5
+            is_vline = rh >= 18.0 and rw <= 3.5
+            is_cell = rw >= 25.0 and rh >= 10.0 and stroke is not None
+            if is_hline or is_vline or is_cell:
+                grid_count += 1
+                if grid_count >= 3:
+                    return True
+        return False
+
     def _extract_tables(self, page: Any) -> tuple[list[ParsedTextBlock], list[Any]]:
         """Extracts real multi-column PDF tables into Markdown pipe tables via PyMuPDF."""
         pw = float(page.rect.width)
@@ -358,11 +387,13 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         bot_cut = max(ph - 50.0, ph * 0.935)
         table_blocks: list[ParsedTextBlock] = []
         table_rects: list[Any] = []
-        try:
-            finder = page.find_tables()
-            tables = list(getattr(finder, "tables", ()) or ())
-        except Exception:
-            return [], []
+        tables: list[Any] = []
+        if self._has_table_grid_primitives(page, top_cut, bot_cut):
+            try:
+                finder = page.find_tables()
+                tables = list(getattr(finder, "tables", ()) or ())
+            except Exception:
+                tables = []
 
         for tbl in tables:
             bbox = pymupdf.Rect(tbl.bbox)  # type: ignore[no-untyped-call]
