@@ -40,14 +40,27 @@ _WINDOWS_SYMBOL_PUA_MAP = str.maketrans(
         "\uf073": "σ",
         "\uf074": "τ",
         "\uf077": "ω",
+        "\uf0a2": "′",
         "\uf0a3": "≤",
         "\uf0a5": "∞",
+        "\uf0a7": "§",
+        "\uf0ac": "←",
+        "\uf0ad": "↑",
+        "\uf0ae": "→",
+        "\uf0af": "↓",
+        "\uf0b0": "°",
         "\uf0b1": "±",
+        "\uf0b2": "″",
         "\uf0b3": "≥",
         "\uf0b4": "×",
+        "\uf0b5": "∝",
+        "\uf0b7": "•",
         "\uf0b8": "÷",
         "\uf0b9": "≠",
         "\uf0bb": "≈",
+        "\uf0be": "—",
+        "\uf0c4": "⊗",
+        "\uf0c5": "⊕",
         "\uf0c6": "∅",
         "\uf0c7": "∩",
         "\uf0c8": "∪",
@@ -154,6 +167,9 @@ _POWER_CARET_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z0-9]+)\^(\{[^}]+\}|-?[A-
 def _sanitize_katex_formula(formula: str) -> str:
     """Fixes known KaTeX compatibility traps (aligned with TCE-GO-2027 audit rules)."""
     cleaned = formula.replace(r"\centernot", r"\not")
+    if "√" in cleaned:
+        cleaned = _SQRT_RE.sub(lambda m: rf"\sqrt{{{m.group(1).strip('()')}}}", cleaned)
+        cleaned = cleaned.replace("√", r"\sqrt{}")
     return cleaned
 
 

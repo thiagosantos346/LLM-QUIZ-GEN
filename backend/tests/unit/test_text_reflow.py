@@ -175,3 +175,82 @@ def test_reflow_separates_markdown_table_from_adjacent_prose() -> None:
         "| 2. Informacional | ( ) Liderança |\n\nAssinale a opção que indica a relação correta."
         in cleaned
     )
+
+
+def test_reflow_fences_lowercase_sql_and_normalizes_pua_degree_and_bullet() -> None:
+    from src.application.services.math_normalizer import normalize_math_to_latex
+
+    raw_sql = (
+        "Analise o comando SQL:\n"
+        "select *\n"
+        "from competidor c, disputa d\n"
+        "where c.nome = d.azul\n"
+        "O resultado é:"
+    )
+    cleaned = reflow_pdf_prose(raw_sql)
+    assert "```\nselect *\nfrom competidor c, disputa d\nwhere c.nome = d.azul\n```" in cleaned
+
+    pua_text = "\uf0b7 Ângulo de 20\uf0b0 + 125\uf0b0 e $\\sqrt{2}$ vs $√9$"
+    norm = normalize_math_to_latex(pua_text)
+    assert "•" in norm
+    assert "20°" in norm
+    assert "125°" in norm
+    assert "√" not in norm
+    assert r"\sqrt{9}" in norm
+
+
+def test_segmenter_terminates_alt_e_on_discipline_banners_and_handles_cebraspe_code_items() -> None:
+    from src.application.strategies.question_segmenter import TwoColumnExamParserStrategy
+    from src.domain import BoardMetadata, ParsedPage, ParsedTextBlock
+
+    seg = TwoColumnExamParserStrategy()
+
+    # 1. FGV discipline banner after (E) must not leak into alternative E
+    fgv_page = ParsedPage(
+        page_number=1,
+        markdown_text="",
+        blocks=(
+            ParsedTextBlock(text="33", column=1, y0=10.0, y1=20.0),
+            ParsedTextBlock(
+                text="Assinale a afirmativa correta sobre controle.", column=1, y0=22.0, y1=32.0
+            ),
+            ParsedTextBlock(text="(A) Opção A.", column=1, y0=34.0, y1=44.0),
+            ParsedTextBlock(text="(B) Opção B.", column=1, y0=46.0, y1=56.0),
+            ParsedTextBlock(text="(C) Opção C.", column=1, y0=58.0, y1=68.0),
+            ParsedTextBlock(text="(D) Opção D.", column=1, y0=70.0, y1=80.0),
+            ParsedTextBlock(text="(E) Opção E final.", column=1, y0=82.0, y1=92.0),
+            ParsedTextBlock(text="**Controle Externo**", column=1, y0=100.0, y1=110.0),
+            ParsedTextBlock(text="34", column=1, y0=115.0, y1=125.0),
+            ParsedTextBlock(
+                text="Outra questão completa de controle.", column=1, y0=127.0, y1=137.0
+            ),
+            ParsedTextBlock(text="(A) X.", column=1, y0=140.0, y1=150.0),
+            ParsedTextBlock(text="(B) Y.", column=1, y0=152.0, y1=162.0),
+            ParsedTextBlock(text="(C) Z.", column=1, y0=164.0, y1=174.0),
+            ParsedTextBlock(text="(D) W.", column=1, y0=176.0, y1=186.0),
+            ParsedTextBlock(text="(E) V.", column=1, y0=188.0, y1=198.0),
+        ),
+    )
+    qs = seg.segment([fgv_page], "ex1", BoardMetadata(board="FGV", year=2024, role="Analista"))
+    assert len(qs) == 2
+    alt_e = dict(qs[0].alternatives.items)["E"].raw
+    assert alt_e == "Opção E final."
+
+    # 2. CEBRASPE: ignore "100 MHz" line wrap, accept sequential lowercase code/JSON items
+    ceb_page = ParsedPage(
+        page_number=1,
+        markdown_text="",
+        blocks=(
+            ParsedTextBlock(text="96 A rede opera na frequência de", column=1, y0=10.0, y1=20.0),
+            ParsedTextBlock(text="100 MHz, limitada a 100 m de cabo.", column=1, y0=22.0, y1=32.0),
+            ParsedTextBlock(
+                text="97 import java.io.*; // trecho de código Java.", column=1, y0=40.0, y1=50.0
+            ),
+            ParsedTextBlock(
+                text='98 [{"id": 1}] representa um array JSON válido.', column=1, y0=60.0, y1=70.0
+            ),
+        ),
+    )
+    cqs = seg.segment([ceb_page], "ex2", BoardMetadata(board="CEBRASPE", year=2024, role="TI"))
+    assert [q.original_number for q in cqs] == [96, 97, 98]
+    assert "100 MHz" in cqs[0].statement.raw

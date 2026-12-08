@@ -21,6 +21,12 @@ _WATERMARK_LINE_RES = (
     re.compile(r"(?i)fgv\s+conhecimento"),
     re.compile(r"(?i)direitos\s+reservados"),
     re.compile(r"(?i)^p[áa]gina\s+\d+(?:\s+de\s+\d+)?$"),
+    re.compile(r"(?i)^espa[çc]o\s+livre$"),
+    re.compile(r"(?i)^fimdotexto$"),
+    re.compile(r"(?i)^realiza[çc][ãa]o$"),
+    re.compile(r"(?i)^--\s*(?:provas?\s+objetivas?|conhecimentos\s+(?:gerais|b[áa]sicos|espec[íi]ficos))\s*--$"),
+    re.compile(r"(?i)^para\s+voc[êe]\s+destacar\s+e\s+conferir\s+o\s+seu\s+gabarito$"),
+    re.compile(r"(?i)^aguarde\s+autoriza[çc][ãa]o\s+para\s+virar\s+o\s+caderno"),
 )
 _INLINE_ALT_SPLIT_RE = re.compile(r"\s+(?=\([A-E]\)\s)")
 _QUESTION_START_RE = re.compile(
@@ -317,11 +323,15 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 if table_blocks:
                     blocks = self._merge_blocks_with_tables(blocks, table_blocks)
                 text = "\n".join(b.text for b in blocks)
+                raw_page_text = str(page.get_text("text") or "")
                 has_alts = bool(re.search(r"(?m)^\s*(?:\([A-E]\)|[A-E]\))\s+\S", text))
-                if page_idx > 3 and not has_alts and self._is_discursive_marker(text):
-                    in_discursive_section = True
-                elif has_alts:
+                has_objective_banner = bool(
+                    re.search(r"(?i)provas?\s+objetivas?", raw_page_text)
+                )
+                if has_alts or has_objective_banner:
                     in_discursive_section = False
+                elif self._is_discursive_marker(raw_page_text):
+                    in_discursive_section = True
                 if in_discursive_section or self._is_non_question_page(page_idx, text):
                     blocks = []
                     text = ""
@@ -850,25 +860,53 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 cur_y = w[1]
         y_lines.append(cur)
 
-        spanning_lines = 0
-        gutter_lines = 0
+        # Detect where the 2-column region begins (ignoring full-width headers/instructions at top)
         first_gutter_y: float | None = None
         for ln in y_lines:
             straddling = [w for w in ln if w[0] < mid_x - 2.0 and w[2] > mid_x + 2.0]
             left = [w for w in ln if w[2] <= mid_x + 2.0]
             right = [w for w in ln if w[0] >= mid_x - 2.0]
-            if straddling:
-                spanning_lines += 1
-            elif left and right:
-                spanning_lines += 1
+            if not straddling and left and right:
                 max_left = max(w[2] for w in left)
                 min_right = min(w[0] for w in right)
-                if (min_right - max_left) >= 12.0:
-                    gutter_lines += 1
-                    if first_gutter_y is None:
-                        first_gutter_y = min(w[1] for w in ln)
+                if (min_right - max_left) >= 9.0:
+                    first_gutter_y = min(w[1] for w in ln)
+                    break
 
-        if spanning_lines < 3 or (gutter_lines / spanning_lines) < 0.70:
+        if first_gutter_y is None:
+            return False, [], [], []
+
+        below_lines = [ln for ln in y_lines if min(w[1] for w in ln) >= first_gutter_y - 1.0]
+        below_span = 0
+        below_gutter = 0
+        below_strad = 0
+        below_left_only = 0
+        below_right_only = 0
+        for ln in below_lines:
+            straddling = [w for w in ln if w[0] < mid_x - 2.0 and w[2] > mid_x + 2.0]
+            left = [w for w in ln if w[2] <= mid_x + 2.0]
+            right = [w for w in ln if w[0] >= mid_x - 2.0]
+            if straddling:
+                below_span += 1
+                below_strad += 1
+            elif left and right:
+                below_span += 1
+                max_left = max(w[2] for w in left)
+                min_right = min(w[0] for w in right)
+                if (min_right - max_left) >= 9.0:
+                    below_gutter += 1
+            elif left:
+                below_left_only += 1
+            elif right:
+                below_right_only += 1
+
+        is_dense_two_col = below_span >= 3 and (below_gutter / below_span) >= 0.70
+        is_sparse_two_col = (
+            below_gutter >= 1
+            and below_strad == 0
+            and (below_left_only > 0 or below_right_only > 0)
+        )
+        if not (is_dense_two_col or is_sparse_two_col):
             return False, [], [], []
 
         full_w: list[tuple[float, float, float, float, str]] = []
@@ -899,6 +937,11 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         if len(lines) >= 4 and (ruled_lines / len(lines)) >= 0.45:
             return True
 
+        # CEBRASPE/FGV numbered essay draft sheets (lines "1".."30" with vector rules)
+        standalone_digits = sum(1 for ln in lines if re.match(r"^\d{1,2}$", ln))
+        if len(lines) >= 12 and (standalone_digits / len(lines)) >= 0.65:
+            return True
+
         # Cover / instructions / embedded discursive booklet pages without objective alternatives
         has_alts = bool(re.search(r"(?m)^\s*(?:\([A-E]\)|[A-E]\))\s+\S", text))
         has_q_word = bool(re.search(r"(?i)\bquest[ãa]o\s+\d{1,3}\b", text))
@@ -920,17 +963,20 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 "verso desta capa",
                 "tipo 1 – branca",
                 "tipo 1 - branca",
+                "para você destacar e conferir o seu gabarito",
+                "aguarde autorização para virar o caderno",
             )
         ):
             return True
 
-        # Embedded discursive exam pages (e.g. "Controle Externo - Discursiva") at end of PDF
-        return page_idx > 3 and not has_alts and self._is_discursive_marker(text)
+        # Embedded discursive exam pages (e.g. "Controle Externo - Discursiva")
+        return not has_alts and self._is_discursive_marker(text)
 
     def _is_discursive_marker(self, text: str) -> bool:
         return bool(
             re.search(
-                r"(?i)(?:prova\s+discursiva|quest[õo]es?\s+discursivas?"
+                r"(?i)(?:prova\s+discursiva|quest(?:[ãa]o|[õo]es)\s+discursivas?"
+                r"|estudo\s+de\s+caso\b"
                 r"|-\s*discursiva\b|caderno\s+contendo\s+\d+\s*\([^)]+\)\s*discursivas?)",
                 text,
             )

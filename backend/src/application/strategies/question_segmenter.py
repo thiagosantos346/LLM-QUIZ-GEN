@@ -34,12 +34,35 @@ _QUESTION_HEADER_RE = re.compile(
 _QUESTION_ISOLATED_RE = re.compile(r"^\s*(?:Quest[ãa]o\s+)?0*(\d{1,3})\s*$", re.IGNORECASE)
 
 _CEBRASPE_ITEM_RE = re.compile(r"^\s*0*(\d{1,3})\s+([A-ZÁÉÍÓÚÂÊÔÃÕÇ\"“‘\(].*)$")
+_CEBRASPE_NEXT_ITEM_RE = re.compile(r"^\s*0*(\d{1,3})\s+(\S.*)$")
+_CEBRASPE_UNIT_TAIL_RE = re.compile(
+    r"^(?:[mkMGT]?Hz|[KMGT]?B(?:ps)?|[kmc]?m\b|ms\b|kg\b|s\b|%|bits?\b|bytes?\b)",
+)
 
 _CEBRASPE_BLOCK_BREAK_RE = re.compile(
     r"^(?:Com base n|Acerca d|Julgue os|A respeito d|"
-    r"Considerando |No que se refere|Quanto a|Tendo em vista)",
+    r"Considerando |No que se refere|Quanto a|Tendo em vista|"
+    r"Com rela[çc][ãa]o a|Em rela[çc][ãa]o a)",
     re.IGNORECASE,
 )
+
+# Standalone section/discipline banners or shared-context openers that terminate a finished question
+_POST_ALT_SECTION_BANNER_RE = re.compile(
+    r"^(?:\*\*)?(?:"
+    r"CONHECIMENTOS\s+(?:B[ÁA]SICOS|ESPEC[ÍI]FICOS|GERAIS)(?:\s+(?:B[ÁA]SICOS|AVAN[ÇC]ADOS))?"
+    r"|PROVA\s+(?:DE\b|DISCURSIVA\b)"
+    r"|QUEST(?:[ÃA]O|[ÕO]ES)\s+DISCURSIVAS?\b"
+    r"|ESTUDO\s+DE\s+CASO\b"
+    r"|INSTRU[ÇC][ÃA]O\b"
+    r"|READ\s+THE\s+TEXT\s+AND\s+ANSWER\b"
+    r"|Quando\s+referenciadas,\s+considere\b"
+    r"|Considere\s+o\s+script\s+abaixo\b"
+    r"|Realiza[çc][ãa]o\s*$"
+    r"|PARA\s+VOC[ÊE]\s+DESTACAR\b"
+    r")(?:\*\*)?",
+    re.IGNORECASE,
+)
+_STANDALONE_BOLD_HEADING_RE = re.compile(r"^\*\*([^*]{4,80})\*\*$")
 
 _ALT_LINE_RE = re.compile(r"^\s*(?:\(([A-E])\)|([A-E])[\)\.])\s*")
 
@@ -218,15 +241,26 @@ class GenericExamParserStrategy(IExamParserStrategy):
 
             if is_cebraspe_board:
                 ceb_match = _CEBRASPE_ITEM_RE.match(item.text)
+                if ceb_match is None and current_q is not None:
+                    nxt_m = _CEBRASPE_NEXT_ITEM_RE.match(item.text)
+                    if nxt_m and int(nxt_m.group(1)) == current_q[0] + 1:
+                        ceb_match = nxt_m
                 if ceb_match:
                     num = int(ceb_match.group(1))
-                    if 1 <= num <= 150:
+                    tail_txt = ceb_match.group(2).strip()
+                    is_unit_wrap = bool(_CEBRASPE_UNIT_TAIL_RE.match(tail_txt))
+                    cur_num = current_q[0] if current_q is not None else 0
+                    valid_progression = (
+                        (current_q is None and 1 <= num <= 150)
+                        or (current_q is not None and cur_num < num <= cur_num + 15)
+                    )
+                    if 1 <= num <= 150 and not is_unit_wrap and valid_progression:
                         flush_assoc(item.y0)
                         flush_q()
                         legacy = set() if item.has_spatial else set(item.page_assets)
                         current_q = (
                             num,
-                            [ceb_match.group(2).strip()],
+                            [tail_txt],
                             item.page_number,
                             item.column,
                             item.y0,
@@ -243,6 +277,21 @@ class GenericExamParserStrategy(IExamParserStrategy):
                     continue
 
             if current_q is not None:
+                stripped_ln = item.text.strip()
+                if not is_cebraspe_board and stripped_ln and current_alt_count() >= 4:
+                    # Terminate current question cleanly when a new section/discipline banner
+                    # or shared-context opener appears after the last alternative
+                    if _POST_ALT_SECTION_BANNER_RE.match(stripped_ln):
+                        flush_q()
+                        continue
+                    bold_m = _STANDALONE_BOLD_HEADING_RE.match(stripped_ln)
+                    if bold_m and not bold_m.group(1).rstrip().endswith((".", ";", "!", "?", ":")):
+                        prev_non_empty = next(
+                            (p.strip() for p in reversed(current_q[1]) if p.strip()), ""
+                        )
+                        if prev_non_empty.endswith((".", ";", "!", "?", ")")) or not prev_non_empty:
+                            flush_q()
+                            continue
                 current_q[1].append(item.text)
                 if not item.has_spatial:
                     current_q[6].update(item.page_assets)
