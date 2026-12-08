@@ -318,7 +318,7 @@ function Runner({
                   } ${isStruck ? "text-slate-400 line-through" : ""} disabled:cursor-default`}
                 >
                   <span className="font-display font-bold">{letter})</span>
-                  <RichContent text={a.text.raw} />
+                  <RichContent text={a.text.raw} className="min-w-0 flex-1" />
                 </button>
                 <button
                   type="button"

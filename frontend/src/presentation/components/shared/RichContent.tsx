@@ -126,14 +126,136 @@ function Table({ lines }: { lines: string[] }) {
   );
 }
 
+const SQL_FORMAT_CLAUSE_RE =
+  /^\s+(?:FROM|INNER\s+JOIN|LEFT\s+(?:OUTER\s+)?JOIN|RIGHT\s+(?:OUTER\s+)?JOIN|FULL\s+JOIN|JOIN|SET|WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|LIMIT|VALUES)\b/i;
+const SQL_SUBCLAUSE_RE = /^\s+(?:ON|AND|OR)\b/i;
+
+function formatSingleLineSql(code: string): string {
+  const trimmed = code.trim();
+  if (trimmed.includes("\n") || trimmed.length < 48) return code;
+  if (!/^(?:SELECT|UPDATE|DELETE\s+FROM|INSERT\s+INTO|CREATE\s+TABLE|ALTER\s+TABLE)\b/i.test(trimmed)) {
+    return code;
+  }
+  // Break top-level SQL clauses outside parentheses cleanly
+  let depth = 0;
+  let inQuote = false;
+  let quoteChar = "";
+  let out = "";
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (inQuote) {
+      out += ch;
+      if (ch === quoteChar) inQuote = false;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      inQuote = true;
+      quoteChar = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+      out += ch;
+      continue;
+    }
+    if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+      out += ch;
+      continue;
+    }
+    if (depth === 0 && ch === " ") {
+      const rest = trimmed.slice(i);
+      if (SQL_FORMAT_CLAUSE_RE.test(rest)) {
+        const isJoinOrSet = /^\s+(?:INNER|LEFT|RIGHT|FULL|JOIN|SET)\b/i.test(rest);
+        out += isJoinOrSet ? "\n  " : "\n";
+        continue;
+      }
+      if (SQL_SUBCLAUSE_RE.test(rest)) {
+        out += "\n    ";
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+const CODE_TOKEN_RE =
+  /(--[^\n]*|\/\/[^\n]*|\/\*[\s\S]*?\*\/|'[^'\n]*'|"[^"\n]*"|\b(?:SELECT|FROM|WHERE|INNER|LEFT|RIGHT|FULL|OUTER|JOIN|ON|UPDATE|DELETE|INSERT|INTO|VALUES|CREATE|ALTER|DROP|TABLE|SET|GROUP|ORDER|BY|HAVING|LIMIT|AS|AND|OR|NOT|IN|IS|NULL|EXISTS|DISTINCT|CASE|WHEN|THEN|ELSE|END|COUNT|SUM|AVG|MIN|MAX|PRIMARY|KEY|FOREIGN|REFERENCES|CONSTRAINT|DEFAULT|public|private|protected|static|final|class|interface|struct|enum|void|return|if|else|for|while|switch|try|catch|finally|new|import|package|from|def|function|const|let|var|int|varchar|char|boolean|bool|string|String|float|double|true|false|True|False|None)\b|\b\d+(?:\.\d+)?\b)/g;
+
+function HighlightedCode({ code }: { code: string }) {
+  const parts: Array<{ kind: "comment" | "string" | "keyword" | "number" | "plain"; text: string }> = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  CODE_TOKEN_RE.lastIndex = 0;
+  while ((m = CODE_TOKEN_RE.exec(code)) !== null) {
+    if (m.index > last) {
+      parts.push({ kind: "plain", text: code.slice(last, m.index) });
+    }
+    const tok = m[0];
+    if (tok.startsWith("--") || tok.startsWith("//") || tok.startsWith("/*")) {
+      parts.push({ kind: "comment", text: tok });
+    } else if (tok.startsWith("'") || tok.startsWith('"')) {
+      parts.push({ kind: "string", text: tok });
+    } else if (/^\d/.test(tok)) {
+      parts.push({ kind: "number", text: tok });
+    } else {
+      parts.push({ kind: "keyword", text: tok });
+    }
+    last = m.index + tok.length;
+  }
+  if (last < code.length) {
+    parts.push({ kind: "plain", text: code.slice(last) });
+  }
+  return (
+    <>
+      {parts.map((p, idx) => {
+        if (p.kind === "comment") {
+          return (
+            <span key={idx} className="italic text-slate-400">
+              {p.text}
+            </span>
+          );
+        }
+        if (p.kind === "string") {
+          return (
+            <span key={idx} className="text-emerald-700">
+              {p.text}
+            </span>
+          );
+        }
+        if (p.kind === "keyword") {
+          return (
+            <span key={idx} className="font-semibold text-indigo-700">
+              {p.text}
+            </span>
+          );
+        }
+        if (p.kind === "number") {
+          return (
+            <span key={idx} className="text-amber-700">
+              {p.text}
+            </span>
+          );
+        }
+        return <Fragment key={idx}>{p.text}</Fragment>;
+      })}
+    </>
+  );
+}
+
 function CodeBlock({ raw }: { raw: string }) {
   const stripped = raw.replace(/^```[^\n]*\n?/, "").replace(/\n?```$/, "");
+  const formatted = formatSingleLineSql(stripped);
   return (
     <pre
       data-testid="code-block"
-      className="my-2 overflow-x-auto rounded-xl bg-slate-900 px-3.5 py-3 font-mono text-xs leading-relaxed text-slate-100 shadow-inner"
+      className="my-1.5 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200/90 border-l-2 border-l-indigo-400 bg-slate-50/70 px-3 py-2 font-mono text-xs leading-relaxed text-slate-800"
     >
-      <code>{stripped}</code>
+      <code>
+        <HighlightedCode code={formatted} />
+      </code>
     </pre>
   );
 }

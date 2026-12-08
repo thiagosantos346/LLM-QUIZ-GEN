@@ -63,8 +63,8 @@ export function QuestionBody({ question, revealAnswer = false }: { question: Exa
               revealAnswer && a.letter === question.answer ? "bg-emerald-50 ring-1 ring-emerald-300" : "bg-white ring-1 ring-slate-200"
             }`}
           >
-            <span className="font-display font-bold text-indigo-700">{a.letter})</span>
-            <RichContent text={a.text.raw} />
+            <span className="shrink-0 font-display font-bold text-indigo-700">{a.letter})</span>
+            <RichContent text={a.text.raw} className="min-w-0 flex-1" />
           </li>
         ))}
       </ul>
