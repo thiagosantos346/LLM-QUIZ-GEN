@@ -7,7 +7,7 @@ import katex from "katex";
 import { LatexContent } from "@/domain";
 
 const LIST_ITEM_RE =
-  /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[\.\-–\)]|(?:i|ii|iii|iv|v|vi)\)|\d{1,2}\s*[\.\)]|\(\s*\)|[•●▪◦\-\*–])\s+(.+)$/;
+  /^((?:I|II|III|IV|V|VI|VII|VIII|IX|X)\s*[\.\-–\)]|(?:i|ii|iii|iv|v|vi)\)|[a-f]\)|\d{1,2}\s*[\.\)]|\(\s*\)|[•●▪◦\-\*–])\s+(.+)$/;
 const CITATION_RE =
   /^(?:Fonte:\s*|https?:\/\/|[A-ZÁÉÍÓÚÂÊÔÃÕÇ]{3,},\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ][a-zà-ÿ]+)/;
 const KEY_VALUE_RE = /^[A-ZÀ-Ý][A-Za-zÀ-ÿ\s]{1,28}:\s+\S+/;

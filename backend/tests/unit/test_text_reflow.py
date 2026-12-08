@@ -49,6 +49,22 @@ def test_trim_trailing_section_leak_cuts_essay_and_next_discipline() -> None:
         == "constatou que os dicionários registram o melhor da vida."
     )
 
+    leaked_bold_en = (
+        "em um hotel à Rua Santa Clara, em Copacabana. "
+        "**Língua Inglesa** READ THE TEXT AND ANSWER QUESTIONS 01 to 08:"
+    )
+    assert (
+        trim_trailing_section_leak(leaked_bold_en)
+        == "em um hotel à Rua Santa Clara, em Copacabana."
+    )
+    assert (
+        trim_trailing_section_leak(
+            "Suposições incluem: populações normalmente distribuídas e de mesma variância. "
+            "Realização"
+        )
+        == "Suposições incluem: populações normalmente distribuídas e de mesma variância."
+    )
+
 
 def test_reflow_wraps_and_indents_code_snippets_without_breaking_surrounding_prose() -> None:
     raw = (

@@ -97,6 +97,15 @@ def test_math_symbol_normalizer_converts_symbols_and_preserves_currency() -> Non
     code = "Veja:\n```\nint x = 2^3; // a → b\n```"
     assert normalize_math_to_latex(code) == code
 
+    # Windows legacy Symbol font PUA glyphs (e.g. TCE-GO FGV Q98/Q99)
+    pua = (
+        "média \uf06d e variância \uf0732; "
+        "parâmetro \uf071 por T tendencioso para \uf071\uf02e"
+    )
+    norm_pua = normalize_math_to_latex(pua)
+    assert "média $\\mu$ e variância $\\sigma^2$;" in norm_pua
+    assert "parâmetro $\\theta$ por T tendencioso para $\\theta$." in norm_pua
+
 
 def test_strip_json_fences_handles_deepseek_r1_think_blocks() -> None:
     raw = (

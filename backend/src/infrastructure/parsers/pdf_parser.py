@@ -125,6 +125,13 @@ def _cluster_drawing_rects(page: Any) -> list[Any]:
         r = d.get("rect")
         if r is None:
             continue
+        # Discard invisible white/transparent text-background shading rects (Word text highlight)
+        stroke = d.get("color")
+        fill = d.get("fill")
+        if stroke is None and (
+            fill is None or (isinstance(fill, (tuple, list)) and all(c >= 0.95 for c in fill))
+        ):
+            continue
         rw, rh = float(r.width), float(r.height)
         if rw < 3.0 and rh < 3.0:
             continue
@@ -300,6 +307,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                                     line_pages[cleaned_ln] += 1
 
             repeated_lines = {ln for ln, cnt in line_pages.items() if cnt >= 3}
+            in_discursive_section = False
 
             for page_idx, page in enumerate(doc, start=1):
                 table_blocks, table_rects = self._extract_tables(page)
@@ -309,7 +317,12 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 if table_blocks:
                     blocks = self._merge_blocks_with_tables(blocks, table_blocks)
                 text = "\n".join(b.text for b in blocks)
-                if self._is_non_question_page(page_idx, text):
+                has_alts = bool(re.search(r"(?m)^\s*(?:\([A-E]\)|[A-E]\))\s+\S", text))
+                if page_idx > 3 and not has_alts and self._is_discursive_marker(text):
+                    in_discursive_section = True
+                elif has_alts:
+                    in_discursive_section = False
+                if in_discursive_section or self._is_non_question_page(page_idx, text):
                     blocks = []
                     text = ""
                     assets: list[AssetReference] = []
@@ -855,32 +868,42 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
         if len(lines) >= 4 and (ruled_lines / len(lines)) >= 0.45:
             return True
 
-        # Cover / instructions pages (pages 1..3) without actual alternatives or QUESTÃO headers
-        if page_idx <= 3:
-            has_alts = bool(re.search(r"(?m)^\s*(?:\([A-E]\)|[A-E]\))\s+\S", text))
-            has_q_word = bool(re.search(r"(?i)\bquest[ãa]o\s+\d{1,3}\b", text))
-            if not has_alts and not has_q_word and any(
-                marker in low
-                for marker in (
-                    "instruções gerais",
-                    "instrucoes gerais",
-                    "instruções",
-                    "instrucoes",
-                    "sua prova",
-                    "não abra",
-                    "nao abra",
-                    "folha de respostas oficial",
-                    "folhas de respostas oficiais",
-                    "por motivo de segurança",
-                    "caderno de questões",
-                    "caderno de questoes",
-                    "verso desta capa",
-                    "tipo 1 – branca",
-                    "tipo 1 - branca",
-                )
-            ):
-                return True
-        return False
+        # Cover / instructions / embedded discursive booklet pages without objective alternatives
+        has_alts = bool(re.search(r"(?m)^\s*(?:\([A-E]\)|[A-E]\))\s+\S", text))
+        has_q_word = bool(re.search(r"(?i)\bquest[ãa]o\s+\d{1,3}\b", text))
+        if not has_alts and not has_q_word and any(
+            marker in low
+            for marker in (
+                "instruções gerais",
+                "instrucoes gerais",
+                "instruções",
+                "instrucoes",
+                "sua prova",
+                "não abra",
+                "nao abra",
+                "folha de respostas oficial",
+                "folhas de respostas oficiais",
+                "por motivo de segurança",
+                "caderno de questões",
+                "caderno de questoes",
+                "verso desta capa",
+                "tipo 1 – branca",
+                "tipo 1 - branca",
+            )
+        ):
+            return True
+
+        # Embedded discursive exam pages (e.g. "Controle Externo - Discursiva") at end of PDF
+        return page_idx > 3 and not has_alts and self._is_discursive_marker(text)
+
+    def _is_discursive_marker(self, text: str) -> bool:
+        return bool(
+            re.search(
+                r"(?i)(?:prova\s+discursiva|quest[õo]es?\s+discursivas?"
+                r"|-\s*discursiva\b|caderno\s+contendo\s+\d+\s*\([^)]+\)\s*discursivas?)",
+                text,
+            )
+        )
 
     def _column_for_rect(self, rect: Any, page_width: float) -> int:
         w = float(rect.width)
