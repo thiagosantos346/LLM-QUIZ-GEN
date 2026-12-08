@@ -84,12 +84,15 @@ const splitRow = (line: string) =>
     .map((c) => c.trim());
 
 function Table({ lines }: { lines: string[] }) {
-  const [head = [], , ...rows] = lines.map(splitRow);
+  const parsed = lines.map(splitRow);
+  const hasDivider = parsed.length >= 2 && parsed[1]!.every((c) => /^:?-{2,}:?$/.test(c));
+  const head = parsed[0] ?? [];
+  const rows = hasDivider ? parsed.slice(2) : parsed.slice(1);
   return (
-    <div className="my-2 overflow-x-auto rounded-xl border border-slate-200">
-      <table className="w-full text-left text-sm">
-        <thead className="bg-slate-50 text-slate-600">
-          <tr>
+    <div className="my-2.5 overflow-x-auto rounded-xl border border-slate-200 bg-white">
+      <table className="w-full border-collapse text-left text-sm">
+        <thead className="bg-slate-50 text-slate-700">
+          <tr className="divide-x divide-slate-200 border-b border-slate-200">
             {head.map((h, i) => (
               <th key={i} className="px-3 py-2 font-semibold">
                 <Inline text={h} />
@@ -97,11 +100,11 @@ function Table({ lines }: { lines: string[] }) {
             ))}
           </tr>
         </thead>
-        <tbody>
+        <tbody className="divide-y divide-slate-200">
           {rows.map((r, i) => (
-            <tr key={i} className="border-t border-slate-100">
+            <tr key={i} className="divide-x divide-slate-200">
               {r.map((c, j) => (
-                <td key={j} className="px-3 py-2">
+                <td key={j} className={j === 0 ? "min-w-[9rem] px-3 py-2 align-top" : "px-3 py-2 align-top"}>
                   <Inline text={c} />
                 </td>
               ))}
@@ -186,13 +189,23 @@ function TextBlocks({ chunk }: { chunk: string }) {
           );
         }
 
-        // Render structured sub-blocks (prose lines vs Roman/numbered/bullet list items)
+        // Render structured sub-blocks (pipe tables, prose lines, and list items)
         const elements: Array<
           | { kind: "prose"; text: string }
           | { kind: "list"; items: Array<{ marker: string; body: string }> }
+          | { kind: "table"; lines: string[] }
         > = [];
 
         for (const line of lines) {
+          if (line.startsWith("|") && line.endsWith("|")) {
+            const last = elements[elements.length - 1];
+            if (last && last.kind === "table") {
+              last.lines.push(line);
+            } else {
+              elements.push({ kind: "table", lines: [line] });
+            }
+            continue;
+          }
           const lm = LIST_ITEM_RE.exec(line);
           if (lm) {
             const last = elements[elements.length - 1];
@@ -215,7 +228,9 @@ function TextBlocks({ chunk }: { chunk: string }) {
         return (
           <Fragment key={bIdx}>
             {elements.map((el, eIdx) =>
-              el.kind === "list" ? (
+              el.kind === "table" && el.lines.length >= 2 ? (
+                <Table key={eIdx} lines={el.lines} />
+              ) : el.kind === "list" ? (
                 <ul key={eIdx} className="space-y-1.5 pl-1">
                   {el.items.map((it, iIdx) => (
                     <li key={iIdx} className="flex gap-2">
@@ -228,7 +243,7 @@ function TextBlocks({ chunk }: { chunk: string }) {
                 </ul>
               ) : (
                 <p key={eIdx} className="leading-relaxed">
-                  <Inline text={el.text} />
+                  <Inline text={el.kind === "table" ? el.lines.join(" ") : el.text} />
                 </p>
               )
             )}

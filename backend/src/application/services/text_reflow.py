@@ -122,8 +122,13 @@ def _reflow_prose_block(block: str) -> str:
             if cur_p:
                 paragraphs.append(cur_p)
                 cur_p = []
-        else:
-            cur_p.append(ln)
+            continue
+        is_tbl = ln.startswith("|")
+        prev_is_tbl = bool(cur_p) and cur_p[-1].startswith("|")
+        if cur_p and is_tbl != prev_is_tbl:
+            paragraphs.append(cur_p)
+            cur_p = []
+        cur_p.append(ln)
     if cur_p:
         paragraphs.append(cur_p)
 

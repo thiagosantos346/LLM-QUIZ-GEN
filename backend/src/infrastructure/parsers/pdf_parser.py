@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -382,12 +383,220 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 )
             )
             table_rects.append(bbox)
+        b_blocks, b_rects = self._extract_borderless_column_tables(page, table_rects)
+        table_blocks.extend(b_blocks)
+        table_rects.extend(b_rects)
         return table_blocks, table_rects
+
+    def _extract_borderless_column_tables(
+        self, page: Any, existing_rects: list[Any]
+    ) -> tuple[list[ParsedTextBlock], list[Any]]:
+        """Detects borderless 2-column matching tables (e.g. Coluna I / Coluna II)."""
+        pw = float(page.rect.width)
+        ph = float(page.rect.height)
+        mid_x = pw / 2.0
+        top_cut = min(50.0, ph * 0.065)
+        bot_cut = max(ph - 50.0, ph * 0.935)
+
+        def _in_existing(x0: float, y0: float, x1: float, y1: float) -> bool:
+            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            for r in existing_rects:
+                in_x = float(r.x0) - 2 <= cx <= float(r.x1) + 2
+                in_y = float(r.y0) - 2 <= cy <= float(r.y1) + 2
+                if in_x and in_y:
+                    return True
+            return False
+
+        raw_words = page.get_text("words") or []
+        clean_words: list[tuple[float, float, float, float, str]] = []
+        for w in raw_words:
+            x0, y0, x1, y1, txt = float(w[0]), float(w[1]), float(w[2]), float(w[3]), str(w[4])
+            if y1 <= top_cut or y0 >= bot_cut or _in_existing(x0, y0, x1, y1):
+                continue
+            clean_words.append((x0, y0, x1, y1, txt))
+
+        is_two_col, full_w, col_l, col_r = self._split_two_columns_by_gutter(clean_words, mid_x)
+        zones: list[tuple[int, list[tuple[float, float, float, float, str]]]] = (
+            [(1, col_l), (2, col_r)] if is_two_col else [(0, clean_words)]
+        )
+        if is_two_col and full_w:
+            zones.insert(0, (0, full_w))
+
+        col_hdr_re = re.compile(
+            r"^(Coluna\s+(?:I|1|A))\s{2,}(Coluna\s+(?:II|2|B))$", re.IGNORECASE
+        )
+        stop_re = re.compile(
+            r"^(?:\([A-E]\)|[A-E]\)|QUEST[ÃA]O\s+\d+|Assinale\b|Marque\b|Indique\b|A\s+sequ[êe]ncia\b)",
+            re.IGNORECASE,
+        )
+        left_item_re = re.compile(
+            r"^(?:\d{1,2}\s*[\.\-\)]|\(\d{1,2}\)|[IVX]+\s*[\.\-\)]|[A-E]\.)\s*"
+        )
+        right_item_re = re.compile(r"^(?:\(\s*\)|\(\s+\)|\d{1,2}\s*[\.\-\)])")
+
+        out_blocks: list[ParsedTextBlock] = []
+        out_rects: list[Any] = []
+
+        for col_id, z_words in zones:
+            if len(z_words) < 10:
+                continue
+            col_x0 = min(w[0] for w in z_words)
+            col_x1 = max(w[2] for w in z_words)
+            col_w = max(col_x1 - col_x0, 1.0)
+
+            # Group into horizontal lines preserving word coordinates
+            sorted_w = sorted(z_words, key=lambda w: (round(w[1] / 3.0), w[0]))
+            hlines: list[list[tuple[float, float, float, float, str]]] = []
+            for w in sorted_w:
+                if not hlines or abs(w[1] - hlines[-1][0][1]) > 3.5:
+                    hlines.append([w])
+                else:
+                    hlines[-1].append(w)
+            for hl in hlines:
+                hl.sort(key=lambda w: w[0])
+
+            idx = 0
+            while idx < len(hlines):
+                hl = hlines[idx]
+                # Check for 2-column header with horizontal gap >= 18pt
+                gap_split = -1
+                for wi in range(1, len(hl)):
+                    if hl[wi][0] - hl[wi - 1][2] >= 18.0:
+                        gap_split = wi
+                        break
+                if gap_split <= 0:
+                    idx += 1
+                    continue
+                left_h = " ".join(w[4] for w in hl[:gap_split]).strip()
+                right_h = " ".join(w[4] for w in hl[gap_split:]).strip()
+                if not col_hdr_re.match(f"{left_h}  {right_h}"):
+                    idx += 1
+                    continue
+
+                hdr_y0 = min(w[1] for w in hl)
+                body_words: list[tuple[float, float, float, float, str]] = []
+                end_idx = idx + 1
+                while end_idx < len(hlines):
+                    row = hlines[end_idx]
+                    row_txt = " ".join(w[4] for w in row).strip()
+                    if stop_re.match(row_txt):
+                        break
+                    row_x0 = row[0][0]
+                    row_x1 = row[-1][2]
+                    max_gap = max(
+                        (row[i][0] - row[i - 1][2] for i in range(1, len(row))),
+                        default=0.0,
+                    )
+                    # Stop at full-width prose line without an internal column gutter
+                    is_full_prose = (
+                        row_x0 <= col_x0 + 12.0
+                        and (row_x1 - row_x0) > col_w * 0.65
+                        and max_gap < 10.0
+                    )
+                    if is_full_prose:
+                        break
+                    body_words.extend(row)
+                    end_idx += 1
+
+                if len(body_words) < 6:
+                    idx = end_idx
+                    continue
+
+                # Find the widest vertical gutter between col_x0+20% and col_x0+70%
+                # across all body words
+                x_intervals = sorted((w[0], w[2]) for w in body_words)
+                merged_x: list[list[float]] = []
+                for x0, x1 in x_intervals:
+                    if not merged_x or x0 > merged_x[-1][1] + 0.5:
+                        merged_x.append([x0, x1])
+                    else:
+                        merged_x[-1][1] = max(merged_x[-1][1], x1)
+
+                best_gap = 0.0
+                split_x = 0.0
+                for mi in range(1, len(merged_x)):
+                    g0, g1 = merged_x[mi - 1][1], merged_x[mi][0]
+                    mid = (g0 + g1) / 2.0
+                    in_band = col_x0 + col_w * 0.18 <= mid <= col_x0 + col_w * 0.72
+                    if in_band and (g1 - g0) > best_gap:
+                        best_gap = g1 - g0
+                        split_x = mid
+
+                if best_gap < 6.0:
+                    idx = end_idx
+                    continue
+
+                left_w = [w for w in body_words if w[2] <= split_x + 1.0]
+                right_w = [w for w in body_words if w[0] >= split_x - 1.0]
+                if not left_w or not right_w:
+                    idx = end_idx
+                    continue
+
+                def _group_col_items(
+                    c_words: list[tuple[float, float, float, float, str]],
+                    item_re: re.Pattern[str],
+                    cid: int = col_id,
+                ) -> list[str]:
+                    c_lines = _group_words_into_lines(c_words, column=cid)
+                    items: list[str] = []
+                    for blk in c_lines:
+                        txt = re.sub(r"\(\s+\)", "( )", blk.text.strip())
+                        if not txt:
+                            continue
+                        if not items or item_re.match(txt):
+                            items.append(txt)
+                        else:
+                            items[-1] = f"{items[-1]} {txt}"
+                    return items
+
+                left_items = _group_col_items(left_w, left_item_re)
+                right_items = _group_col_items(right_w, right_item_re)
+                if len(left_items) < 2 or len(right_items) < 2:
+                    idx = end_idx
+                    continue
+
+                md_lines = [
+                    f"| {left_h.replace('|', '/')} | {right_h.replace('|', '/')} |",
+                    "| --- | --- |",
+                ]
+                for l_it, r_it in zip_longest(left_items, right_items, fillvalue=""):
+                    md_lines.append(
+                        f"| {l_it.replace('|', '/')} | {r_it.replace('|', '/')} |"
+                    )
+
+                y1_all = max(w[3] for w in body_words)
+                bbox = pymupdf.Rect(  # type: ignore[no-untyped-call]
+                    min(w[0] for w in hl + body_words) - 1.0,
+                    hdr_y0 - 1.0,
+                    max(w[2] for w in hl + body_words) + 1.0,
+                    y1_all + 1.0,
+                )
+                out_blocks.append(
+                    ParsedTextBlock(
+                        text="\n".join(md_lines),
+                        column=col_id,
+                        y0=float(hdr_y0),
+                        y1=float(y1_all),
+                    )
+                )
+                out_rects.append(bbox)
+                idx = end_idx
+
+        return out_blocks, out_rects
 
     def _merge_blocks_with_tables(
         self, blocks: list[ParsedTextBlock], table_blocks: list[ParsedTextBlock]
     ) -> list[ParsedTextBlock]:
-        merged = list(blocks) + list(table_blocks)
+        padded_tables: list[ParsedTextBlock] = []
+        for tb in table_blocks:
+            padded_tables.append(
+                ParsedTextBlock(text="", column=tb.column, y0=tb.y0 - 0.05, y1=tb.y0 - 0.05)
+            )
+            padded_tables.append(tb)
+            padded_tables.append(
+                ParsedTextBlock(text="", column=tb.column, y0=tb.y1 + 0.05, y1=tb.y1 + 0.05)
+            )
+        merged = list(blocks) + padded_tables
         merged.sort(key=lambda b: (b.column, b.y0))
         return merged
 

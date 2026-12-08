@@ -142,3 +142,20 @@ def test_reflow_preserves_key_value_profile_checkboxes_and_markdown_table() -> N
     assert "**Perfil do Acadêmico**\nCadeira: 35\nPosição: Atual" in cleaned
     assert "| Categoria | Papel específico |\n| --- | --- |" in cleaned
     assert "( ) Primeira afirmação.\n( ) Segunda afirmação." in cleaned
+
+
+def test_reflow_separates_markdown_table_from_adjacent_prose() -> None:
+    raw = (
+        "Relacione as colunas.\n"
+        "| Categoria | Papel específico |\n"
+        "| --- | --- |\n"
+        "| 1. Interpessoal | ( ) Disseminação |\n"
+        "| 2. Informacional | ( ) Liderança |\n"
+        "Assinale a opção que indica a relação correta."
+    )
+    cleaned = reflow_pdf_prose(raw)
+    assert "Relacione as colunas.\n\n| Categoria | Papel específico |" in cleaned
+    assert (
+        "| 2. Informacional | ( ) Liderança |\n\nAssinale a opção que indica a relação correta."
+        in cleaned
+    )
