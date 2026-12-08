@@ -5,12 +5,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from src.application.services.llm_topic_classifier import LlmQuestionTopicClassifier
+from src.infrastructure.persistence.sqlite_repositories import SqliteQuestionRepository
 from src.presentation.dependencies import ServiceContainer, get_container
 
 router = APIRouter(tags=["workspace"])
+
+
+class ClassifyNoticePayload(BaseModel):
+    board: str | None = None
+    batch_limit: int = Field(default=90, ge=1, le=500)
+    force: bool = False
 
 
 class PublicNoticePayload(BaseModel):
@@ -54,6 +62,49 @@ def delete_public_notice(
     container: ServiceContainer = Depends(get_container),
 ) -> None:
     container.notices_repo.delete(notice_id)
+
+
+@router.get("/api/v1/public-notices/{notice_id}/classifications")
+def get_notice_classifications(
+    notice_id: str,
+    board: str | None = None,
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    classifier = LlmQuestionTopicClassifier(
+        notices_repo=container.notices_repo,
+        question_repo=SqliteQuestionRepository(container.db_path),
+        role_router=container.role_router,
+    )
+    try:
+        return classifier.get_summary(notice_id, board=board)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/api/v1/public-notices/{notice_id}/classify")
+def classify_notice_questions(
+    notice_id: str,
+    payload: ClassifyNoticePayload,
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    classifier = LlmQuestionTopicClassifier(
+        notices_repo=container.notices_repo,
+        question_repo=SqliteQuestionRepository(container.db_path),
+        role_router=container.role_router,
+    )
+    try:
+        return classifier.classify_notice(
+            notice_id,
+            board=payload.board,
+            batch_limit=payload.batch_limit,
+            force=payload.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Erro ao classificar com LLM: {exc}") from exc
 
 
 @router.get("/api/v1/attempts")

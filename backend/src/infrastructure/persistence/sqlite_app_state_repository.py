@@ -60,7 +60,67 @@ class SqlitePublicNoticeRepository:
 
     def delete(self, notice_id: str) -> None:
         with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM notice_question_classifications WHERE notice_id = ?", (notice_id,)
+            )
             conn.execute("DELETE FROM public_notices WHERE id = ?", (notice_id,))
+
+    def get_by_id(self, notice_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            r = conn.execute("SELECT * FROM public_notices WHERE id = ?", (notice_id,)).fetchone()
+        if r is None:
+            return None
+        return {
+            "id": str(r["id"]),
+            "title": str(r["title"]),
+            "raw_text": str(r["raw_text"]),
+            "extracted_nodes": json.loads(str(r["extracted_nodes_json"])),
+            "created_at": str(r["created_at"]),
+        }
+
+    def get_classifications(self, notice_id: str) -> dict[str, str | None]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT question_uid, topic_id FROM notice_question_classifications "
+                "WHERE notice_id = ?",
+                (notice_id,),
+            ).fetchall()
+        return {
+            str(r["question_uid"]): (str(r["topic_id"]) if r["topic_id"] else None) for r in rows
+        }
+
+    def save_classifications(
+        self,
+        notice_id: str,
+        mapping: dict[str, str | None],
+        model_name: str,
+        classified_at: str,
+    ) -> None:
+        if not mapping:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO notice_question_classifications (
+                  notice_id, question_uid, topic_id, model_name, classified_at
+                )
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(notice_id, question_uid) DO UPDATE SET
+                  topic_id = excluded.topic_id,
+                  model_name = excluded.model_name,
+                  classified_at = excluded.classified_at
+                """,
+                [
+                    (notice_id, uid, topic_id, model_name, classified_at)
+                    for uid, topic_id in mapping.items()
+                ],
+            )
+
+    def clear_classifications(self, notice_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM notice_question_classifications WHERE notice_id = ?", (notice_id,)
+            )
 
 
 class SqliteExamAttemptRepository:

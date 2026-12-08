@@ -560,11 +560,93 @@ export function ExamTab({
   const [activeExamLabel, setActiveExamLabel] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [clsSummary, setClsSummary] = useState<{
+    total: number;
+    classified: number;
+    matched: number;
+    pending: number;
+    map: ReadonlyMap<string, string | null>;
+    modelUsed?: string;
+  } | null>(null);
+  const [classifying, setClassifying] = useState(false);
+  const [clsError, setClsError] = useState<string | null>(null);
 
   const selectedNotice = useMemo(
     () => notices.find((n) => n.id === selectedNoticeId) ?? null,
     [notices, selectedNoticeId]
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    setClsError(null);
+    if (!selectedNotice) {
+      setClsSummary(null);
+      return;
+    }
+    const qs = board ? `?board=${encodeURIComponent(board)}` : "";
+    fetch(`/api/v1/public-notices/${encodeURIComponent(selectedNotice.id)}/classifications${qs}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || typeof data !== "object") return;
+        const entries = Object.entries(
+          (data.classifications ?? {}) as Record<string, string | null>
+        );
+        setClsSummary({
+          total: Number(data.total_questions ?? 0),
+          classified: Number(data.classified_count ?? 0),
+          matched: Number(data.matched_count ?? 0),
+          pending: Number(data.pending_count ?? 0),
+          map: new Map(entries),
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setClsSummary(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedNotice, board, bankRevision]);
+
+  const runLlmClassification = async (force = false) => {
+    if (!selectedNotice) return;
+    setClassifying(true);
+    setClsError(null);
+    try {
+      const res = await fetch(
+        `/api/v1/public-notices/${encodeURIComponent(selectedNotice.id)}/classify`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            board: board || null,
+            batch_limit: 90,
+            force,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.detail || `Falha HTTP ${res.status} ao classificar com IA.`);
+      }
+      const entries = Object.entries(
+        (data.classifications ?? {}) as Record<string, string | null>
+      );
+      setClsSummary({
+        total: Number(data.total_questions ?? 0),
+        classified: Number(data.classified_count ?? 0),
+        matched: Number(data.matched_count ?? 0),
+        pending: Number(data.pending_count ?? 0),
+        map: new Map(entries),
+        modelUsed: typeof data.model_used === "string" ? data.model_used : undefined,
+      });
+    } catch (e) {
+      setClsError(e instanceof Error ? e.message : "Erro ao classificar com IA.");
+    } finally {
+      setClassifying(false);
+    }
+  };
+
+  const llmMap = clsSummary && clsSummary.classified > 0 ? clsSummary.map : undefined;
 
   const loadMeta = useCallback(async () => {
     const noticeNodes = selectedNotice?.extractedNodes;
@@ -577,7 +659,8 @@ export function ExamTab({
           board: board || undefined,
           year: year ? Number(year) : undefined,
         },
-        noticeNodes
+        noticeNodes,
+        llmMap
       ),
     ]);
     return {
@@ -587,7 +670,7 @@ export function ExamTab({
       years: [...new Set(all.map((q) => q.year))].sort((a, b) => b - a),
       rev: bankRevision,
     };
-  }, [syllabus, questions, buildExam, sourceFilter, board, year, bankRevision, selectedNotice]);
+  }, [syllabus, questions, buildExam, sourceFilter, board, year, bankRevision, selectedNotice, llmMap]);
 
   const meta = useAsyncData(loadMeta);
   const topicTitles = useMemo(() => collectTitles(meta.data?.tree ?? []), [meta.data?.tree]);
@@ -607,8 +690,8 @@ export function ExamTab({
   );
 
   const loadPreview = useCallback(
-    () => buildExam.preview(config, selectedNotice?.extractedNodes),
-    [buildExam, config, selectedNotice]
+    () => buildExam.preview(config, selectedNotice?.extractedNodes, llmMap),
+    [buildExam, config, selectedNotice, llmMap]
   );
   const preview = useAsyncData(loadPreview);
   const plan: MockExamPlan | undefined = preview.data;
@@ -658,7 +741,7 @@ export function ExamTab({
     setError(null);
     setStarting(true);
     try {
-      const built = await buildExam.execute(config, selectedNotice?.extractedNodes);
+      const built = await buildExam.execute(config, selectedNotice?.extractedNodes, llmMap);
       if (built.questions.length === 0) {
         setError("Nenhuma questão disponível para os critérios escolhidos.");
         return;
@@ -753,6 +836,48 @@ export function ExamTab({
             ))}
           </select>
         </label>
+
+        {selectedNotice && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/60 px-3.5 py-2.5 text-xs">
+            <div className="space-y-0.5 text-slate-700">
+              <p className="font-semibold text-indigo-900">
+                Classificação Semântica por IA
+                {clsSummary?.modelUsed ? ` (${clsSummary.modelUsed})` : ""}
+              </p>
+              <p className="text-[11px] text-slate-600">
+                {clsSummary && clsSummary.classified > 0
+                  ? `${clsSummary.classified}/${clsSummary.total} questões classificadas pela IA (${clsSummary.matched} compatíveis com este edital${clsSummary.pending > 0 ? `, ${clsSummary.pending} pendentes` : ""}).`
+                  : "Nenhuma questão classificada por IA para este edital ainda (usando filtro lexical aproximado)."}
+              </p>
+              {clsError && <p className="text-[11px] font-medium text-red-700">{clsError}</p>}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={classifying}
+                onClick={() => void runLlmClassification(false)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                <MaterialIcon name="auto_awesome" className="text-sm" />
+                {classifying
+                  ? "Classificando com IA…"
+                  : clsSummary && clsSummary.pending > 0 && clsSummary.classified > 0
+                  ? `Classificar +${Math.min(90, clsSummary.pending)} com IA`
+                  : "Classificar com IA"}
+              </button>
+              {clsSummary && clsSummary.classified > 0 && (
+                <button
+                  type="button"
+                  disabled={classifying}
+                  onClick={() => void runLlmClassification(true)}
+                  className="rounded-full bg-white px-3 py-1.5 text-xs font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Reclassificar
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="space-y-3">
           <div className="flex gap-2" role="group" aria-label="Modo de seleção de conteúdo">

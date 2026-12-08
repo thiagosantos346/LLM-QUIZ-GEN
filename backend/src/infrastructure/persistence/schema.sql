@@ -119,3 +119,14 @@ CREATE TABLE IF NOT EXISTS exam_answer_pairs (
   categories_json TEXT,
   categories_inspected_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS notice_question_classifications (
+  notice_id TEXT NOT NULL,
+  question_uid TEXT NOT NULL,
+  topic_id TEXT,
+  model_name TEXT NOT NULL DEFAULT '',
+  classified_at TEXT NOT NULL,
+  PRIMARY KEY (notice_id, question_uid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_notice_cls_notice ON notice_question_classifications (notice_id);

@@ -48,13 +48,24 @@ export class BuildMockExamUseCase {
 
   /**
    * Resolves which topic ids from `tree` a question belongs to:
-   * direct `topicIds` plus lexical matches when using a custom PublicNotice tree.
+   * 1. Persisted LLM semantic classifications (ground truth when available — including explicit NONE/null);
+   * 2. Direct `topicIds` on the question;
+   * 3. Lexical fallback only when no LLM classification exists for this notice yet.
    */
   private resolveQuestionTopics(
     q: ExamQuestion,
     tree: readonly SyllabusNode[],
-    useLexicalFallback: boolean
+    useLexicalFallback: boolean,
+    llmClassifications?: ReadonlyMap<string, string | null>
   ): ReadonlySet<string> {
+    if (llmClassifications && llmClassifications.size > 0) {
+      if (llmClassifications.has(q.id)) {
+        const assigned = llmClassifications.get(q.id);
+        return assigned ? new Set([assigned]) : new Set();
+      }
+      // Notice already has LLM classifications: do not silently pollute with unverified lexical guesses
+      return new Set(q.topicIds);
+    }
     const set = new Set(q.topicIds);
     if (useLexicalFallback) {
       const text = `${q.discipline}\n${q.statement.raw}`;
@@ -68,12 +79,15 @@ export class BuildMockExamUseCase {
   /** Number of available questions per syllabus node (parents aggregate their descendants, no double counting). */
   async topicCounts(
     filter: AvailabilityFilter = {},
-    customTree?: readonly SyllabusNode[]
+    customTree?: readonly SyllabusNode[],
+    llmClassifications?: ReadonlyMap<string, string | null>
   ): Promise<ReadonlyMap<string, number>> {
     const pool = await this.pool(filter);
     const tree = customTree ?? (await this.syllabus.getTree());
     const useLexical = Boolean(customTree);
-    const questionTopics = pool.map((q) => this.resolveQuestionTopics(q, tree, useLexical));
+    const questionTopics = pool.map((q) =>
+      this.resolveQuestionTopics(q, tree, useLexical, llmClassifications)
+    );
 
     const counts = new Map<string, number>();
     const visit = (node: SyllabusNode) => {
@@ -90,7 +104,8 @@ export class BuildMockExamUseCase {
 
   async preview(
     config: ExamSessionConfig,
-    customTree?: readonly SyllabusNode[]
+    customTree?: readonly SyllabusNode[],
+    llmClassifications?: ReadonlyMap<string, string | null>
   ): Promise<MockExamPlan> {
     const pool = await this.pool(config);
     const tree = customTree ?? (await this.syllabus.getTree());
@@ -102,7 +117,9 @@ export class BuildMockExamUseCase {
 
     if (config.usesSyllabusText) {
       const available = new Set(
-        pool.flatMap((q) => [...this.resolveQuestionTopics(q, tree, useLexical)])
+        pool.flatMap((q) => [
+          ...this.resolveQuestionTopics(q, tree, useLexical, llmClassifications),
+        ])
       );
       const m = this.matcher.match(config.rawSyllabusText, tree, available);
       matched = m.matchedTopicIds;
@@ -116,7 +133,7 @@ export class BuildMockExamUseCase {
 
     const candidates = selection
       ? pool.filter((q) => {
-          const topics = this.resolveQuestionTopics(q, tree, useLexical);
+          const topics = this.resolveQuestionTopics(q, tree, useLexical, llmClassifications);
           return [...topics].some((t) => selection.has(t));
         })
       : pool;
@@ -132,9 +149,10 @@ export class BuildMockExamUseCase {
   /** Builds the exam: shuffled candidates truncated to min(requested, available). */
   async execute(
     config: ExamSessionConfig,
-    customTree?: readonly SyllabusNode[]
+    customTree?: readonly SyllabusNode[],
+    llmClassifications?: ReadonlyMap<string, string | null>
   ): Promise<MockExamPlan> {
-    const plan = await this.preview(config, customTree);
+    const plan = await this.preview(config, customTree, llmClassifications);
     const shuffled = [...plan.questions];
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(this.random() * (i + 1));
