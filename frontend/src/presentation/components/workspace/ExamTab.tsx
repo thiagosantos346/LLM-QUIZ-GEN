@@ -116,24 +116,24 @@ function ExamReport({
   const totalPct = result.total > 0 ? Math.round((result.score / result.total) * 100) : 0;
   return (
     <section aria-label="Resultado do simulado" className="space-y-5">
-      <div className="space-y-1 rounded-3xl bg-indigo-600 p-6 text-white">
-        <p className="text-sm opacity-80">Desempenho Geral</p>
-        <div className="flex flex-wrap items-baseline gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-3xl bg-indigo-600 p-6 text-white">
+        <div className="space-y-1">
+          <p className="text-sm opacity-80">Desempenho Geral</p>
           <p className="font-display text-4xl font-bold" data-testid="exam-score">
             {result.score}/{result.total}
           </p>
-          <span
-            data-testid="exam-percentage"
-            className="rounded-full bg-white/15 px-3 py-1 font-display text-lg font-semibold text-white ring-1 ring-white/25"
-          >
-            {totalPct}%
-          </span>
+          {examLabel && (
+            <p className="pt-1 text-xs text-indigo-100" data-testid="exam-report-label">
+              {examLabel}
+            </p>
+          )}
         </div>
-        {examLabel && (
-          <p className="pt-1 text-xs text-indigo-100" data-testid="exam-report-label">
-            {examLabel}
-          </p>
-        )}
+        <span
+          data-testid="exam-percentage"
+          className="flex shrink-0 items-center justify-center rounded-2xl bg-white/15 px-5 py-2.5 text-center font-display text-3xl font-bold text-white ring-1 ring-white/25"
+        >
+          {totalPct}%
+        </span>
       </div>
 
       {result.topicStats.length > 0 && (
