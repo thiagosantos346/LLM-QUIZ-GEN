@@ -3,7 +3,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import type { AttemptSummary } from "@/application";
+import { formatTopicLabel, type AttemptSummary } from "@/application";
 import type { PublicNotice } from "@/domain";
 import { useServices } from "../../composition/services";
 import { useAsyncData } from "../../hooks/useAsyncData";
@@ -60,7 +60,7 @@ function AttemptInspector({
             {summary.record.breakdownByTopic.map((t) => (
               <li key={t.topicId} className="space-y-1 rounded-xl bg-slate-50 p-2.5 text-xs">
                 <div className="flex justify-between font-medium text-slate-700">
-                  <span>{t.topicTitle}</span>
+                  <span>{formatTopicLabel(t.topicTitle)}</span>
                   <span>
                     {t.correct}/{t.total} ({t.accuracyPercentage}%)
                   </span>
@@ -209,7 +209,7 @@ export function AnalyticsTab({ notices, revision }: AnalyticsTabProps) {
               {stats.topicPerformance.map((t) => (
                 <li key={t.topicId} className="space-y-1 text-xs">
                   <div className="flex justify-between gap-2">
-                    <span className="font-medium text-slate-700">{t.topicTitle}</span>
+                    <span className="font-medium text-slate-700">{formatTopicLabel(t.topicTitle)}</span>
                     <span className="shrink-0 font-mono font-semibold text-slate-700">
                       {t.correct}/{t.total} · {t.accuracyPercentage}%
                     </span>

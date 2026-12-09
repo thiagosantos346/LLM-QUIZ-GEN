@@ -7,6 +7,7 @@ import {
   type IExamAttemptRepository,
   type TopicBreakdown,
 } from "@/domain";
+import { formatTopicLabel } from "../services/formatTopicLabel";
 import type { ExamSession, SessionResult } from "./RunMockExamSessionUseCase";
 
 export interface RecordExamAttemptInput {
@@ -40,7 +41,7 @@ export class RecordExamAttemptUseCase {
 
     const breakdownByTopic: TopicBreakdown[] = result.topicStats.map((s) => ({
       topicId: s.topicId,
-      topicTitle: input.topicTitles?.get(s.topicId) ?? s.topicId,
+      topicTitle: formatTopicLabel(s.topicId, input.topicTitles),
       total: s.total,
       correct: s.correct,
       accuracyPercentage: s.total === 0 ? 0 : Math.round((s.correct / s.total) * 100),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 export * from "./services/SyllabusTextMatcherService";
+export * from "./services/formatTopicLabel";
 export * from "./services/SyllabusExtractorService";
 export * from "./use-cases/BuildMockExamUseCase";
 export * from "./use-cases/ClearQuestionBankUseCase";

@@ -3,7 +3,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ExamSession, MockExamPlan, SessionItemResult, SessionResult } from "@/application";
+import { formatTopicLabel, type ExamSession, type MockExamPlan, type SessionItemResult, type SessionResult } from "@/application";
 import {
   ExamSessionConfig,
   type AlternativeLetter,
@@ -144,7 +144,7 @@ function ExamReport({
               const pct = Math.round((t.correct / t.total) * 100);
               return (
                 <li key={t.topicId} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs">
-                  <span className="font-medium text-slate-700">{topicTitles.get(t.topicId) ?? t.topicId}</span>
+                  <span className="font-medium text-slate-700">{formatTopicLabel(t.topicId, topicTitles)}</span>
                   <span className="font-mono font-semibold text-indigo-700">
                     {t.correct}/{t.total} ({pct}%)
                   </span>
@@ -738,7 +738,13 @@ export function ExamTab({
   }, [syllabus, questions, buildExam, sourceFilter, board, year, bankRevision, selectedNotice, llmMap]);
 
   const meta = useAsyncData(loadMeta);
-  const topicTitles = useMemo(() => collectTitles(meta.data?.tree ?? []), [meta.data?.tree]);
+  const topicTitles = useMemo(() => {
+    const allNodes = [
+      ...(meta.data?.tree ?? []),
+      ...notices.flatMap((n) => n.extractedNodes),
+    ];
+    return collectTitles(allNodes);
+  }, [meta.data?.tree, notices]);
 
   const config = useMemo(
     () =>
