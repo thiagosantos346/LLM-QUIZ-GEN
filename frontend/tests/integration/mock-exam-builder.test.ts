@@ -191,4 +191,50 @@ describe("SyllabusTextMatcherService.matchQuestion precision", () => {
     expect(matcher.matchQuestion(sanQuestion, legisTree)).toEqual([]);
     expect(matcher.matchQuestion(soapQuestion, legisTree)).toEqual([]);
   });
+
+  it("deduplicates identical questions imported across multiple exams, preferring known board", async () => {
+    const { AlternativeSet, ExamQuestion, ExamSessionConfig } = await import("@/domain");
+    const { InMemoryExamQuestionRepository } = await import("@/infrastructure");
+    const alts = AlternativeSet.create([
+      { letter: "A", text: "Opção A" },
+      { letter: "B", text: "Opção B" },
+    ]);
+    const stmt =
+      "Ao compulsar a Lei nº 5.810/1994 do Estado do Pará, que dispõe sobre o Regime Jurídico Único dos Servidores Públicos Civis.";
+    const q1 = ExamQuestion.create({
+      id: "exam-a0128c19-q16",
+      board: "Desconhecida",
+      year: 2024,
+      organ: "SEFA",
+      role: "Cargo 1",
+      discipline: "Direito Administrativo",
+      topicIds: ["dir-adm"],
+      statement: stmt,
+      alternatives: alts,
+      answer: "A",
+      status: "extracted",
+      origin: "real",
+    });
+    const q2 = ExamQuestion.create({
+      id: "exam-a38cc3cb-q16",
+      board: "FGV",
+      year: 2024,
+      organ: "SEFA",
+      role: "Cargo 2",
+      discipline: "Direito Administrativo",
+      topicIds: ["dir-adm"],
+      statement: stmt,
+      alternatives: alts,
+      answer: "A",
+      status: "reviewed",
+      origin: "real",
+    });
+    const repo = new InMemoryExamQuestionRepository([q1, q2]);
+    const builder = new BuildMockExamUseCase(repo, syllabus);
+    const plan = await builder.execute(
+      ExamSessionConfig.create({ questionCount: 5, feedbackMode: "end_of_exam" })
+    );
+    expect(plan.questions).toHaveLength(1);
+    expect(plan.questions[0]!.id).toBe("exam-a38cc3cb-q16");
+  });
 });

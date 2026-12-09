@@ -8,7 +8,7 @@ import {
   type ISyllabusRepository,
   type SourceFilter,
 } from "@/domain";
-import { SyllabusTextMatcherService } from "../services/SyllabusTextMatcherService";
+import { normalizeText, SyllabusTextMatcherService } from "../services/SyllabusTextMatcherService";
 
 export interface MockExamPlan {
   readonly questions: readonly ExamQuestion[];
@@ -33,6 +33,42 @@ const isAvailable = (q: ExamQuestion, source: SourceFilter): boolean => {
   return source === "all" || (source === "real_only" ? q.origin === "real" : q.origin === "generated");
 };
 
+/** Scores duplicate candidates so we keep the copy with known board, answer key, and richer metadata. */
+const copyQualityScore = (q: ExamQuestion): number => {
+  let score = 0;
+  if (q.board && q.board.toLowerCase() !== "desconhecida") score += 4;
+  if (q.status === "reviewed" || q.status === "approved") score += 3;
+  if (q.associatedText) score += 2;
+  if (q.images.length > 0) score += 1;
+  return score;
+};
+
+/**
+ * Deduplicates identical questions imported from multiple cargos of the same exam
+ * (e.g. shared Conhecimentos Básicos across TJ-AP / TRT-24 / TCE-GO cargos).
+ */
+const deduplicateByStatement = (questions: readonly ExamQuestion[]): ExamQuestion[] => {
+  const bestByFp = new Map<string, ExamQuestion>();
+  const order: string[] = [];
+  for (const q of questions) {
+    const normStmt = normalizeText(q.statement.raw);
+    const normAlts = q.alternatives.items
+      .slice(0, 2)
+      .map((a) => normalizeText(a.text.raw).slice(0, 40))
+      .join("|");
+    // Only deduplicate non-trivial statements (avoid collapsing ultra-short generic stems like "Assinale a correta:")
+    const fp = normStmt.length >= 45 ? normStmt.slice(0, 180) : `${normStmt}::${normAlts}`;
+    const existing = bestByFp.get(fp);
+    if (!existing) {
+      bestByFp.set(fp, q);
+      order.push(fp);
+    } else if (copyQualityScore(q) > copyQualityScore(existing)) {
+      bestByFp.set(fp, q);
+    }
+  }
+  return order.map((fp) => bestByFp.get(fp)!);
+};
+
 export class BuildMockExamUseCase {
   constructor(
     private readonly questions: IQuestionRepository,
@@ -43,7 +79,8 @@ export class BuildMockExamUseCase {
 
   private async pool(filter: AvailabilityFilter): Promise<readonly ExamQuestion[]> {
     const all = await this.questions.list({ board: filter.board, year: filter.year });
-    return all.filter((q) => isAvailable(q, filter.sourceFilter ?? "all"));
+    const available = all.filter((q) => isAvailable(q, filter.sourceFilter ?? "all"));
+    return deduplicateByStatement(available);
   }
 
   /**
