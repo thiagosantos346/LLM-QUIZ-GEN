@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS extracted_questions (
   status TEXT NOT NULL,
   assets_json TEXT NOT NULL,
   visual_description TEXT,
+  content_hash TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

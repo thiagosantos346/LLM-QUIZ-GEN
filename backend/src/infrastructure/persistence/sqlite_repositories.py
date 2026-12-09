@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 
 from src.domain import (
@@ -30,6 +33,50 @@ logger = logging.getLogger(__name__)
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def compute_question_content_hash(statement: str, alternatives: dict[str, str]) -> str:
+    """Deterministic 24-hex SHA-256 fingerprint for cross-exam deduplication."""
+    def _norm(text: str) -> str:
+        nfd = unicodedata.normalize("NFD", text or "")
+        ascii_only = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+        return _NON_ALNUM_RE.sub(" ", ascii_only.lower()).strip()
+
+    norm_stmt = _norm(statement)
+    if len(norm_stmt) >= 45:
+        key = norm_stmt[:220]
+    else:
+        alt_sig = "|".join(_norm(v)[:60] for _, v in sorted(alternatives.items())[:2])
+        key = f"{norm_stmt}::{alt_sig}"
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+
+
+def _quality_score(
+    *,
+    board: str,
+    status: str,
+    answer: str | None,
+    associated_text: str | None,
+    alt_count: int,
+    asset_count: int,
+) -> int:
+    score = 0
+    if board and board.strip().lower() not in ("", "desconhecida"):
+        score += 4
+    if answer and answer.strip():
+        score += 3
+    if status in ("valida", "alterada"):
+        score += 2
+    if associated_text and associated_text.strip():
+        score += 2
+    if alt_count >= 4:
+        score += 2
+    if asset_count > 0:
+        score += 1
+    return score
+
+
 def init_sqlite_db(db_path: Path) -> None:
     """Applies idempotent SQLite schema migrations and enables WAL for concurrent writes."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,10 +98,15 @@ def init_sqlite_db(db_path: Path) -> None:
                 "review_status",
                 "ALTER TABLE extracted_questions ADD COLUMN review_status TEXT DEFAULT 'APPROVED'",
             ),
+            ("content_hash", "ALTER TABLE extracted_questions ADD COLUMN content_hash TEXT"),
         )
         for col_name, ddl in migrations:
             if col_name not in cols:
                 conn.execute(ddl)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_questions_content_hash "
+            "ON extracted_questions (content_hash)"
+        )
 
         pair_cols = {
             str(r[1])
@@ -86,35 +138,75 @@ class SqliteQuestionRepository(IQuestionRepository):
     def save_many(self, questions: list[ExtractedQuestion]) -> None:
         if not questions:
             return
+
+        # 1. Deduplicate inside the incoming batch, keeping the highest-quality copy per hash
+        batch_best: dict[str, tuple[ExtractedQuestion, int]] = {}
+        batch_order: list[str] = []
+        for q in questions:
+            alts_dict = q.alternatives.to_dict()
+            chash = compute_question_content_hash(q.statement.raw, alts_dict)
+            q_score = _quality_score(
+                board=q.metadata.board,
+                status=q.status,
+                answer=q.answer,
+                associated_text=q.associated_text,
+                alt_count=len(alts_dict),
+                asset_count=len(q.assets),
+            )
+            prev = batch_best.get(chash)
+            if prev is None:
+                batch_best[chash] = (q, q_score)
+                batch_order.append(chash)
+            elif q_score > prev[1]:
+                batch_best[chash] = (q, q_score)
+
+        # 2. Check existing hashes in SQLite in a single indexed query (O(log N) per hash)
         with self._connect() as conn:
-            conn.executemany(
-                """
-                INSERT INTO extracted_questions (
-                  uid, exam_uid, original_number, board, year, organ, role,
-                  associated_text, statement, alternatives_json, answer, status,
-                  assets_json, visual_description,
-                  edital_topic_id, discipline, adherence_score, review_status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(uid) DO UPDATE SET
-                  board = excluded.board,
-                  year = excluded.year,
-                  organ = excluded.organ,
-                  role = excluded.role,
-                  associated_text = excluded.associated_text,
-                  statement = excluded.statement,
-                  alternatives_json = excluded.alternatives_json,
-                  answer = excluded.answer,
-                  status = excluded.status,
-                  assets_json = excluded.assets_json,
-                  visual_description = excluded.visual_description,
-                  edital_topic_id = excluded.edital_topic_id,
-                  discipline = excluded.discipline,
-                  adherence_score = excluded.adherence_score,
-                  review_status = excluded.review_status
-                """,
-                [
+            existing_by_hash: dict[str, tuple[str, int]] = {}
+            chunk_size = 400
+            for i in range(0, len(batch_order), chunk_size):
+                chunk_hashes = batch_order[i : i + chunk_size]
+                placeholders = ",".join("?" for _ in chunk_hashes)
+                rows = conn.execute(
+                    f"""
+                    SELECT uid, content_hash, board, status, answer, associated_text,
+                           alternatives_json, assets_json
+                    FROM extracted_questions
+                    WHERE content_hash IN ({placeholders})
+                    """,
+                    chunk_hashes,
+                ).fetchall()
+                for r in rows:
+                    h = str(r["content_hash"])
+                    alts_len = len(json.loads(str(r["alternatives_json"] or "{}")))
+                    assets_len = len(json.loads(str(r["assets_json"] or "[]")))
+                    ex_score = _quality_score(
+                        board=str(r["board"] or ""),
+                        status=str(r["status"] or ""),
+                        answer=r["answer"],
+                        associated_text=r["associated_text"],
+                        alt_count=alts_len,
+                        asset_count=assets_len,
+                    )
+                    existing_by_hash[h] = (str(r["uid"]), ex_score)
+
+            to_upsert: list[tuple[object, ...]] = []
+            for chash in batch_order:
+                q, q_score = batch_best[chash]
+                target_uid = q.uid
+                existing = existing_by_hash.get(chash)
+                if existing is not None:
+                    ex_uid, ex_score = existing
+                    if ex_uid != q.uid:
+                        if q_score <= ex_score:
+                            # Duplicate with equal or lower quality -> skip completely
+                            continue
+                        # Higher-quality duplicate -> enrich existing row in place
+                        target_uid = ex_uid
+
+                to_upsert.append(
                     (
-                        q.uid,
+                        target_uid,
                         q.exam_uid,
                         q.original_number,
                         q.metadata.board,
@@ -138,9 +230,40 @@ class SqliteQuestionRepository(IQuestionRepository):
                         q.discipline,
                         q.adherence_score,
                         q.review_status,
+                        chash,
                     )
-                    for q in questions
-                ],
+                )
+
+            if not to_upsert:
+                return
+
+            conn.executemany(
+                """
+                INSERT INTO extracted_questions (
+                  uid, exam_uid, original_number, board, year, organ, role,
+                  associated_text, statement, alternatives_json, answer, status,
+                  assets_json, visual_description,
+                  edital_topic_id, discipline, adherence_score, review_status, content_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(uid) DO UPDATE SET
+                  board = excluded.board,
+                  year = excluded.year,
+                  organ = excluded.organ,
+                  role = excluded.role,
+                  associated_text = excluded.associated_text,
+                  statement = excluded.statement,
+                  alternatives_json = excluded.alternatives_json,
+                  answer = excluded.answer,
+                  status = excluded.status,
+                  assets_json = excluded.assets_json,
+                  visual_description = excluded.visual_description,
+                  edital_topic_id = excluded.edital_topic_id,
+                  discipline = excluded.discipline,
+                  adherence_score = excluded.adherence_score,
+                  review_status = excluded.review_status,
+                  content_hash = excluded.content_hash
+                """,
+                to_upsert,
             )
 
     def list_all(
