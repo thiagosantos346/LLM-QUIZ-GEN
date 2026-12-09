@@ -658,36 +658,52 @@ export function ExamTab({
 
   const runLlmClassification = async (force = false) => {
     if (!selectedNotice) return;
+    const noticeId = selectedNotice.id;
     setClassifying(true);
     setClsError(null);
+    let isFirst = true;
+    let remaining = force ? (clsSummary?.total ?? 1) : (clsSummary?.pending ?? 1);
+    let retries = 0;
     try {
-      const res = await fetch(
-        `/api/v1/public-notices/${encodeURIComponent(selectedNotice.id)}/classify`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            board: board || null,
-            batch_limit: 500,
-            force,
-          }),
+      while (remaining > 0) {
+        const res = await fetch(
+          `/api/v1/public-notices/${encodeURIComponent(noticeId)}/classify`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              board: board || null,
+              batch_limit: 120,
+              force: force && isFirst,
+            }),
+          }
+        );
+        isFirst = false;
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) {
+          if (retries < 1) {
+            retries += 1;
+            continue;
+          }
+          throw new Error(data?.detail || `Falha HTTP ${res.status} ao classificar com IA.`);
         }
-      );
-      const data = await res.json().catch(() => null);
-      if (!res.ok) {
-        throw new Error(data?.detail || `Falha HTTP ${res.status} ao classificar com IA.`);
+        retries = 0;
+        const entries = Object.entries(
+          (data.classifications ?? {}) as Record<string, string | null>
+        );
+        const nextPending = Number(data.pending_count ?? 0);
+        const newly = Number(data.newly_classified ?? 0);
+        setClsSummary({
+          total: Number(data.total_questions ?? 0),
+          classified: Number(data.classified_count ?? 0),
+          matched: Number(data.matched_count ?? 0),
+          pending: nextPending,
+          map: new Map(entries),
+          modelUsed: typeof data.model_used === "string" ? data.model_used : undefined,
+        });
+        if (nextPending >= remaining && newly === 0) break;
+        remaining = nextPending;
       }
-      const entries = Object.entries(
-        (data.classifications ?? {}) as Record<string, string | null>
-      );
-      setClsSummary({
-        total: Number(data.total_questions ?? 0),
-        classified: Number(data.classified_count ?? 0),
-        matched: Number(data.matched_count ?? 0),
-        pending: Number(data.pending_count ?? 0),
-        map: new Map(entries),
-        modelUsed: typeof data.model_used === "string" ? data.model_used : undefined,
-      });
     } catch (e) {
       setClsError(e instanceof Error ? e.message : "Erro ao classificar com IA.");
     } finally {
