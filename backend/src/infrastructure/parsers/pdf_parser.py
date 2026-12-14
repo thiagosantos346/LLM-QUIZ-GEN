@@ -502,7 +502,8 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             r"^(Coluna\s+(?:I|1|A))\s{2,}(Coluna\s+(?:II|2|B))$", re.IGNORECASE
         )
         stop_re = re.compile(
-            r"^(?:\([A-E]\)|[A-E]\)|QUEST[ÃA]O\s+\d+|Assinale\b|Marque\b|Indique\b|A\s+sequ[êe]ncia\b)",
+            r"^(?:\([A-E]\)|[A-E]\)|QUEST[ÃA]O\s+\d+|Assinale\b|Marque\b|Indique\b"
+            r"|A\s+(?:sequ[êe]ncia|rela[çc][ãa]o|associa[çc][ãa]o)\b)",
             re.IGNORECASE,
         )
         left_item_re = re.compile(
@@ -534,24 +535,44 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
             idx = 0
             while idx < len(hlines):
                 hl = hlines[idx]
-                # Check for 2-column header with horizontal gap >= 18pt
+                hl_txt = " ".join(w[4] for w in hl).strip()
+                # Check for explicit 2-column header ("Coluna I   Coluna II") with gap >= 18pt
                 gap_split = -1
                 for wi in range(1, len(hl)):
                     if hl[wi][0] - hl[wi - 1][2] >= 18.0:
                         gap_split = wi
                         break
-                if gap_split <= 0:
-                    idx += 1
-                    continue
-                left_h = " ".join(w[4] for w in hl[:gap_split]).strip()
-                right_h = " ".join(w[4] for w in hl[gap_split:]).strip()
-                if not col_hdr_re.match(f"{left_h}  {right_h}"):
+
+                is_headered = False
+                is_headerless = False
+                left_h = "Item"
+                right_h = "Descrição"
+                if gap_split > 0:
+                    cand_l = " ".join(w[4] for w in hl[:gap_split]).strip()
+                    cand_r = " ".join(w[4] for w in hl[gap_split:]).strip()
+                    if col_hdr_re.match(f"{cand_l}  {cand_r}"):
+                        is_headered = True
+                        left_h, right_h = cand_l, cand_r
+                    elif left_item_re.match(cand_l) and right_item_re.match(cand_r):
+                        is_headerless = True
+
+                # Headerless matching table whose right column starts above the centered left
+                # column (e.g. indented "( ) Utiliza decoders..." followed by "1. BERT")
+                if (
+                    not is_headered
+                    and not is_headerless
+                    and hl[0][0] >= col_x0 + 28.0
+                    and right_item_re.match(hl_txt)
+                ):
+                    is_headerless = True
+
+                if not is_headered and not is_headerless:
                     idx += 1
                     continue
 
                 hdr_y0 = min(w[1] for w in hl)
                 body_words: list[tuple[float, float, float, float, str]] = []
-                end_idx = idx + 1
+                end_idx = idx + 1 if is_headered else idx
                 while end_idx < len(hlines):
                     row = hlines[end_idx]
                     row_txt = " ".join(w[4] for w in row).strip()
@@ -575,7 +596,7 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                     end_idx += 1
 
                 if len(body_words) < 6:
-                    idx = end_idx
+                    idx = max(idx + 1, end_idx)
                     continue
 
                 # Find the widest vertical gutter between col_x0+20% and col_x0+70%
@@ -599,13 +620,13 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                         split_x = mid
 
                 if best_gap < 6.0:
-                    idx = end_idx
+                    idx = max(idx + 1, end_idx)
                     continue
 
                 left_w = [w for w in body_words if w[2] <= split_x + 1.0]
                 right_w = [w for w in body_words if w[0] >= split_x - 1.0]
                 if not left_w or not right_w:
-                    idx = end_idx
+                    idx = max(idx + 1, end_idx)
                     continue
 
                 def _group_col_items(
@@ -628,7 +649,13 @@ class PyMuPdfFallbackParser(IDocumentParserPort):
                 left_items = _group_col_items(left_w, left_item_re)
                 right_items = _group_col_items(right_w, right_item_re)
                 if len(left_items) < 2 or len(right_items) < 2:
-                    idx = end_idx
+                    idx = max(idx + 1, end_idx)
+                    continue
+                if is_headerless and not (
+                    all(left_item_re.match(it) for it in left_items)
+                    and all(right_item_re.match(it) for it in right_items)
+                ):
+                    idx = idx + 1
                     continue
 
                 md_lines = [
