@@ -67,7 +67,7 @@ class ExtractExamFromPdfUseCase:
     ) -> list[ExtractedQuestion]:
         resolved_uid = exam_uid or _new_exam_uid()
         pages = self._pdf_parser.parse_pdf(exam_pdf_bytes, resolved_uid, self._assets_dir)
-        exam_header = pages[0].markdown_text[:1500] if pages else None
+        exam_header = pages[0].markdown_text if pages else None
         is_ceb = "cebraspe" in metadata.board.lower() or "cespe" in metadata.board.lower()
 
         answer_key: dict[int, AnswerKeyEntry] | None = None

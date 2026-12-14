@@ -113,6 +113,7 @@ function ExamReport({
   onNewExam: () => void;
   onRestoreWorkspace: () => void;
 }) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const totalPct = result.total > 0 ? Math.round((result.score / result.total) * 100) : 0;
   return (
     <section aria-label="Resultado do simulado" className="space-y-5">
@@ -165,9 +166,49 @@ function ExamReport({
               item.isCorrect ? "bg-emerald-50 ring-emerald-200" : "bg-red-50 ring-red-200"
             }`}
           >
-            <h3 className="font-display text-sm font-bold">
-              Questão {i + 1} · {item.isCorrect ? "Acertou" : item.chosen ? "Errou" : "Em branco"}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold">
+                Questão {i + 1} · {item.isCorrect ? "Acertou" : item.chosen ? "Errou" : "Em branco"}
+              </h3>
+              <button
+                type="button"
+                data-testid={`report-question-id-${q.id}`}
+                title="Clique para copiar o label do simulado e o ID da questão"
+                onClick={() => {
+                  const payload = examLabel ? `${examLabel} - ${q.id}` : q.id;
+                  const copy = async () => {
+                    try {
+                      if (navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(payload);
+                      } else {
+                        throw new Error("Clipboard API unavailable");
+                      }
+                    } catch {
+                      const ta = document.createElement("textarea");
+                      ta.value = payload;
+                      ta.style.position = "fixed";
+                      ta.style.opacity = "0";
+                      document.body.appendChild(ta);
+                      ta.select();
+                      document.execCommand("copy");
+                      document.body.removeChild(ta);
+                    }
+                  };
+                  void copy();
+                  setCopiedId(q.id);
+                  window.setTimeout(() => setCopiedId((cur) => (cur === q.id ? null : cur)), 1500);
+                }}
+                className={`inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-full px-3 py-0.5 text-left text-xs font-medium transition ${
+                  copiedId === q.id
+                    ? "bg-emerald-100 text-emerald-900 ring-1 ring-emerald-400"
+                    : "bg-white/80 text-slate-700 ring-1 ring-slate-300 hover:bg-white"
+                }`}
+              >
+                {examLabel && <span>{examLabel}</span>}
+                {examLabel && <span className="text-slate-400">-</span>}
+                <span className="font-mono font-semibold text-indigo-700">{q.id}</span>
+              </button>
+            </div>
             <RichContent text={q.statement.raw} className="text-sm" />
             <ul className="space-y-1.5 pt-1">
               {q.alternatives.items.map((a) => {

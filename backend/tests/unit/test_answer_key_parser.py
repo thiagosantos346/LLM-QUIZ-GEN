@@ -239,3 +239,44 @@ def test_ibfc_discipline_subheadings_do_not_split_cargo_section() -> None:
         exam_filename="analista-de-tecnologia-da-informacao-tj-mg-ibfc.pdf",
     )
     assert [entries[i].answer for i in range(1, 7)] == ["A", "B", "C", "D", "E", "A"]
+
+
+def test_fcc_cover_footer_tipo_004_and_tipo_005_selection() -> None:
+    """FCC cover-page footer `Caderno de Prova 'H08', Tipo 004` selects Tipo 4, not Tipo 1."""
+    page_1 = "\n".join(
+        [
+            "Cargo ou opção H08 - ANALISTA JUD -APOIO ESP- TECNOLOGIA DA INFORMAÇÃO",
+            "Tipo gabarito 1",
+            "022 - D",
+            "Cargo ou opção H08 - ANALISTA JUD -APOIO ESP- TECNOLOGIA DA INFORMAÇÃO",
+            "Tipo gabarito 4",
+            "022 - C",
+            "Cargo ou opção H08 - ANALISTA JUD -APOIO ESP- TECNOLOGIA DA INFORMAÇÃO",
+            "Tipo gabarito 5",
+            "022 - B",
+        ]
+    )
+    pdf_bytes = _build_pdf([page_1])
+    parser = PdfAnswerKeyParser()
+
+    # Simulate a long FCC cover page with instructions ("tinta preta ou azul") before the footer
+    long_cover = (
+        "Analista Judiciário - Área Apoio Especializado\n"
+        "Especialidade Tecnologia da Informação\n"
+        + ("INSTRUÇÕES: use caneta esferográfica de tinta preta ou azul.\n" * 25)
+        + "Caderno de Prova ’H08’, Tipo 004\nMODELO\nTIPO−004\n"
+    )
+    entries_t4 = parser.parse_pdf_bytes(
+        pdf_bytes,
+        exam_filename="analista-judiciario-tecnologia-da-informacao-trt-24-fcc-2017.pdf",
+        exam_header=long_cover,
+    )
+    assert entries_t4[22].answer == "C"
+
+    cover_t5 = long_cover.replace("Tipo 004", "Tipo 005").replace("TIPO−004", "TIPO−005")
+    entries_t5 = parser.parse_pdf_bytes(
+        pdf_bytes,
+        exam_filename="analista-judiciario-tecnologia-da-informacao-trt-11-fcc-2017.pdf",
+        exam_header=cover_t5,
+    )
+    assert entries_t5[22].answer == "B"

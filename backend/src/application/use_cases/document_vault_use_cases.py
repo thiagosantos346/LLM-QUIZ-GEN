@@ -729,10 +729,20 @@ class ExtractPairQuestionsUseCase:
 
         if key_doc is not None and Path(key_doc.storage_path).exists():
             is_ceb = "cebraspe" in resolved_board.lower() or "cespe" in resolved_board.lower()
+            # Read full page 1 text so footer identifiers like "Caderno de Prova 'H08', Tipo 004"
+            # (past the 1500-char header summary) are always visible to the answer-key matcher.
+            cover_text = exam_doc.extracted_header_summary
+            with contextlib.suppress(Exception):
+                ex_pdf: Any = pymupdf.open(stream=exam_bytes, filetype="pdf")  # type: ignore[no-untyped-call]
+                try:
+                    if len(ex_pdf) > 0:
+                        cover_text = str(ex_pdf[0].get_text("text") or "") or cover_text
+                finally:
+                    ex_pdf.close()
             answer_key = self._ak_parser.parse_pdf_bytes(
                 Path(key_doc.storage_path).read_bytes(),
                 exam_filename=exam_doc.filename,
-                exam_header=exam_doc.extracted_header_summary,
+                exam_header=cover_text,
                 is_cebraspe=True if is_ceb else None,
             )
 

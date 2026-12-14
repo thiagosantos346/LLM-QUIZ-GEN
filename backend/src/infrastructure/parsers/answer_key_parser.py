@@ -79,15 +79,22 @@ _DISCURSIVE_MARKER_RE = re.compile(
 )
 
 _TIPO_RE = re.compile(
-    r"(?:\bPROVA\s+TIPO\s*0*([1-4])\b|\bTIPO\s+GABARITO\s*0*([1-4])\b|"
-    r"\bTIPO\s*0*([1-4])\b|-\s*([1-4])\s*(?:-\s*TURNO\b|$))",
+    r"(?:\bPROVA\s+TIPO\s*[\-–−:]?\s*0*([1-5])\b|"
+    r"\bTIPO\s+GABARITO\s*[\-–−:]?\s*0*([1-5])\b|"
+    r"\bTIPO\s*[\-–−:]?\s*0*([1-5])\b|"
+    r"-\s*([1-5])\s*(?:-\s*TURNO\b|$))",
+    re.IGNORECASE,
+)
+_COLOR_TIPO_RE = re.compile(
+    r"\b(?:PROVA|TIPO\s*\d?\s*[–\-]?)\s*(BRANCA|VERDE|AMARELA|AZUL)\b",
     re.IGNORECASE,
 )
 _COLOR_TO_TIPO = {"BRANCA": "1", "VERDE": "2", "AMARELA": "3", "AZUL": "4"}
 _CADERNO_RE = re.compile(r"\bCADERNO\s*0*(\d{2,4})\b", re.IGNORECASE)
 _CARGO_NUM_RE = re.compile(r"\bCARGO\s*0*(\d{1,3})\b", re.IGNORECASE)
 _FCC_CODE_RE = re.compile(
-    r"(?:PROVA[_\s-]+|OP[ÇC][ÃA]O\s+)([A-Z]\d{2})(?![A-Z0-9])",
+    r"(?:CADERNO\s+DE\s+PROVA\s*['’\"]?([A-Z]\d{2}|[A-Z]{2})['’\"]?|"
+    r"(?:PROVA[_\s-]+|OP[ÇC][ÃA]O\s+)([A-Z]\d{2}|[A-Z]{2})(?![A-Z0-9]))",
     re.IGNORECASE,
 )
 
@@ -223,10 +230,9 @@ def _extract_tipo(text: str) -> str | None:
     m = _TIPO_RE.search(text)
     if m:
         return next(g for g in m.groups() if g is not None)
-    upper = text.upper()
-    for color, num in _COLOR_TO_TIPO.items():
-        if re.search(rf"\b{color}\b", upper):
-            return num
+    mc = _COLOR_TIPO_RE.search(text)
+    if mc:
+        return _COLOR_TO_TIPO.get(mc.group(1).upper())
     return None
 
 
@@ -242,7 +248,13 @@ def _extract_cargo_num(text: str) -> str | None:
 
 def _extract_fcc_code(text: str) -> str | None:
     m = _FCC_CODE_RE.search(text)
-    return m.group(1).upper() if m else None
+    if not m:
+        return None
+    code = (m.group(1) or m.group(2) or "").upper()
+    # Avoid matching generic 2-letter Portuguese words like "DE", "DA", "DO", "EM"
+    if code in {"DE", "DA", "DO", "EM", "NO", "NA", "OS", "AS", "UM", "OU", "SE"}:
+        return None
+    return code or None
 
 
 def _normalize_token(raw_token: str, raw_flag: str | None) -> tuple[str | None, AnswerKeyStatus]:
@@ -580,19 +592,21 @@ def _select_best_section(
     if not context_text.strip() and not target_type:
         return dict(sections[0].entries)
 
-    # Prefer filename + target_role for cleaner cargo tokens (avoid exam instructions noise)
+    # Extract structured identifiers (Tipo 1-5, FCC code, Caderno, Cargo #) from the FULL
+    # cover page + filename (FCC prints "Caderno de Prova 'H08', Tipo 004" at the bottom of page 1),
+    # while keeping cargo token matching focused on the top cover lines + filename.
+    full_id_source = " ".join(p for p in (exam_filename, target_role, exam_header) if p)
     role_source = " ".join(p for p in (target_role, exam_filename) if p) or context_text
     if exam_header:
-        # Take first 8 lines of exam cover header (where cargo/especialidade/tipo live)
-        cover_lines = [ln.strip() for ln in exam_header.splitlines() if ln.strip()][:8]
+        cover_lines = [ln.strip() for ln in exam_header.splitlines() if ln.strip()][:12]
         role_source = f"{role_source} {' '.join(cover_lines)}"
 
     want_tokens = _norm_tokens(role_source)
     want_primary = _extract_primary_role(role_source)
-    want_tipo = target_type or _extract_tipo(role_source) or "1"
-    want_caderno = _extract_caderno(role_source)
-    want_cargo_num = _extract_cargo_num(role_source)
-    want_fcc_code = _extract_fcc_code(role_source)
+    want_tipo = target_type or _extract_tipo(full_id_source) or "1"
+    want_caderno = _extract_caderno(full_id_source)
+    want_cargo_num = _extract_cargo_num(full_id_source)
+    want_fcc_code = _extract_fcc_code(full_id_source)
 
     # Compute IDF across section headers so rare specialty tokens weigh much more
     sec_tokens_list = [_norm_tokens(s.header_text) for s in sections]
