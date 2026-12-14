@@ -717,9 +717,6 @@ class ExtractPairQuestionsUseCase:
                 key_sig = self._classifier.extract_signature(
                     key_doc.filename, key_doc.extracted_header_summary
                 )
-                answer_key = self._ak_parser.parse_pdf_bytes(
-                    Path(key_doc.storage_path).read_bytes()
-                )
 
         resolved_board = (
             sig.board
@@ -729,6 +726,15 @@ class ExtractPairQuestionsUseCase:
         resolved_year = sig.year or (key_sig.year if key_sig else None)
         resolved_organ = sig.organ or (key_sig.organ if key_sig else None)
         metadata = BoardMetadata(board=resolved_board, year=resolved_year, organ=resolved_organ)
+
+        if key_doc is not None and Path(key_doc.storage_path).exists():
+            is_ceb = "cebraspe" in resolved_board.lower() or "cespe" in resolved_board.lower()
+            answer_key = self._ak_parser.parse_pdf_bytes(
+                Path(key_doc.storage_path).read_bytes(),
+                exam_filename=exam_doc.filename,
+                exam_header=exam_doc.extracted_header_summary,
+                is_cebraspe=True if is_ceb else None,
+            )
 
         categories = self._inspect.execute(pair_id)
         allowed_numbers: set[int] | None = None

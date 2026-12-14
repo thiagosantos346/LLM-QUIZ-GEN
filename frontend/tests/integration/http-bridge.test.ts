@@ -17,7 +17,10 @@ import {
   normalizeAssetUrl,
   type BackendQuestionDto,
 } from "@/infrastructure";
-import { PublicNotice } from "@/domain";
+import { ExamSessionConfig, PublicNotice } from "@/domain";
+import { BuildMockExamUseCase } from "@/application";
+import { InMemorySyllabusRepository } from "@/infrastructure";
+import { mapBackendQuestion } from "@/infrastructure/http/HttpExamQuestionRepository";
 import { seedQuestions } from "../fixtures/seed";
 
 const sampleDto: BackendQuestionDto = {
@@ -383,5 +386,38 @@ describe("HttpExamQuestionRepository & HttpPdfExtractor", () => {
     expect(batchPosts).toBe(2);
     expect(report.matched_pairs).toHaveLength(1);
     expect(report.unmatched_exams).toHaveLength(0);
+  });
+
+  it("marks pendente_gabarito questions as hasAnswerKey=false and excludes them from mock exams", async () => {
+    const withoutKey = mapBackendQuestion({
+      ...sampleDto,
+      uid: "exam-nokey-q1",
+      answer: null,
+      status: "pendente_gabarito",
+    });
+    const withKey = mapBackendQuestion({
+      ...sampleDto,
+      uid: "exam-withkey-q2",
+      statement: "Qual camada de Big Data transforma e analisa dados aplicando algoritmos?",
+      alternatives: { A: "Ingestão", B: "Armazenamento", C: "Processamento" },
+      answer: "C",
+      status: "valida",
+    });
+
+    expect(withoutKey.hasAnswerKey).toBe(false);
+    expect(withKey.hasAnswerKey).toBe(true);
+    expect(withKey.answer).toBe("C");
+
+    const qRepo = new InMemoryExamQuestionRepository([withoutKey, withKey], { latencyMs: 0 });
+    const sRepo = new InMemorySyllabusRepository([]);
+    const builder = new BuildMockExamUseCase(qRepo, sRepo);
+    const plan = await builder.preview(
+      ExamSessionConfig.create({
+        feedbackMode: "immediate",
+        sourceFilter: "real_only",
+        questionCount: 10,
+      })
+    );
+    expect(plan.questions.map((q) => q.id)).toEqual(["exam-withkey-q2"]);
   });
 });

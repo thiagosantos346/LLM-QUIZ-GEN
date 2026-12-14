@@ -172,6 +172,7 @@ class BatchExamIngestionUseCase:
                         metadata=meta,
                         answer_key_pdf_bytes=key_bytes,
                         enrich_images_with_llm=enrich_images_with_llm,
+                        exam_filename=exam_name,
                     )
                     exam_uid = extracted[0].exam_uid if extracted else "empty"
                     annulled = sum(1 for q in extracted if q.status == "anulada")

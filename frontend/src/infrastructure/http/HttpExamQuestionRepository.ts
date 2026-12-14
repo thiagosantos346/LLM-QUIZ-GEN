@@ -101,6 +101,12 @@ export function mapBackendQuestion(dto: BackendQuestionDto): ExamQuestion {
 
   const alternatives = AlternativeSet.create(rawEntries);
   const normalizedAnswer = dto.answer?.trim().toUpperCase() as AlternativeLetter | undefined;
+  const hasAnswerKey = Boolean(
+    normalizedAnswer &&
+      alternatives.has(normalizedAnswer) &&
+      dto.status !== "pendente_gabarito" &&
+      dto.status !== "anulada"
+  );
   const answer = (
     normalizedAnswer && alternatives.has(normalizedAnswer)
       ? normalizedAnswer
@@ -130,6 +136,7 @@ export function mapBackendQuestion(dto: BackendQuestionDto): ExamQuestion {
     })),
     alternatives,
     answer,
+    hasAnswerKey,
     status: incompleteWarning ? "extracted" : (STATUS_MAP[dto.status] ?? "extracted"),
     origin: "real",
     explanation: explanationParts.length > 0 ? explanationParts.join(" · ") : undefined,

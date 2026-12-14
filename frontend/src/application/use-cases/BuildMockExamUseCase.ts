@@ -26,9 +26,10 @@ export interface AvailabilityFilter {
   readonly year?: number;
 }
 
-/** A question is usable in an exam if it is a real one (not rejected) or a generated one approved by the audit. */
+/** A question is usable in an exam if it is a real one with a verified answer key (not rejected/pendente) or an approved generated one. */
 const isAvailable = (q: ExamQuestion, source: SourceFilter): boolean => {
-  const usable = q.origin === "real" ? q.status !== "rejected" : q.status === "approved";
+  const usable =
+    q.origin === "real" ? q.status !== "rejected" && q.hasAnswerKey : q.status === "approved";
   if (!usable) return false;
   return source === "all" || (source === "real_only" ? q.origin === "real" : q.origin === "generated");
 };

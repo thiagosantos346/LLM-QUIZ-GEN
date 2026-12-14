@@ -63,15 +63,26 @@ class ExtractExamFromPdfUseCase:
         two_column: bool = True,
         enrich_images_with_llm: bool = False,
         exam_uid: str | None = None,
+        exam_filename: str | None = None,
     ) -> list[ExtractedQuestion]:
         resolved_uid = exam_uid or _new_exam_uid()
         pages = self._pdf_parser.parse_pdf(exam_pdf_bytes, resolved_uid, self._assets_dir)
+        exam_header = pages[0].markdown_text[:1500] if pages else None
+        is_ceb = "cebraspe" in metadata.board.lower() or "cespe" in metadata.board.lower()
 
         answer_key: dict[int, AnswerKeyEntry] | None = None
         if answer_key_pdf_bytes:
-            answer_key = self._answer_key_parser.parse_pdf_bytes(answer_key_pdf_bytes)
+            answer_key = self._answer_key_parser.parse_pdf_bytes(
+                answer_key_pdf_bytes,
+                target_role=metadata.role,
+                exam_filename=exam_filename,
+                exam_header=exam_header,
+                is_cebraspe=True if is_ceb else None,
+            )
         elif answer_key_text and answer_key_text.strip():
-            answer_key = self._answer_key_parser.parse(answer_key_text)
+            answer_key = self._answer_key_parser.parse(
+                answer_key_text, is_cebraspe=True if is_ceb else None
+            )
 
         strategy: IExamParserStrategy = (
             TwoColumnExamParserStrategy() if two_column else GenericExamParserStrategy()

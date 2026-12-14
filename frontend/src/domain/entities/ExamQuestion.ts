@@ -24,6 +24,8 @@ export interface ExamQuestionProps {
   readonly images?: readonly QuestionImage[];
   readonly alternatives: AlternativeSet;
   readonly answer: AlternativeLetter;
+  /** False when the question was imported without an official answer key (pendente_gabarito). */
+  readonly hasAnswerKey?: boolean;
   readonly status: QuestionStatus;
   readonly origin?: QuestionOrigin;
   readonly explanation?: string;
@@ -43,6 +45,7 @@ export class ExamQuestion {
   readonly images: readonly QuestionImage[];
   readonly alternatives: AlternativeSet;
   readonly answer: AlternativeLetter;
+  readonly hasAnswerKey: boolean;
   readonly status: QuestionStatus;
   readonly origin: QuestionOrigin;
   readonly explanation?: string;
@@ -60,6 +63,7 @@ export class ExamQuestion {
     this.images = p.images ?? [];
     this.alternatives = p.alternatives;
     this.answer = p.answer;
+    this.hasAnswerKey = p.hasAnswerKey ?? true;
     this.status = p.status;
     this.origin = p.origin ?? "real";
     this.explanation = p.explanation;
@@ -88,6 +92,7 @@ export class ExamQuestion {
       images: this.images,
       alternatives: this.alternatives,
       answer: this.answer,
+      hasAnswerKey: this.hasAnswerKey,
       status: this.status,
       origin: this.origin,
       explanation: this.explanation,
