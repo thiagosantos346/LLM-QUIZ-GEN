@@ -1,16 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Semantic LLM/Embedding classifier mapping exam questions to a PublicNotice's syllabus axes."""
+"""Hierarchical 2-stage semantic LLM/Embedding classifier with deterministic jurisdiction guard."""
 
 from __future__ import annotations
 
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
+from src.application.services.jurisdiction_scope_guard import (
+    NoticeJurisdictionProfile,
+    TopicScope,
+    extract_notice_jurisdiction,
+    infer_topic_scope,
+    is_question_compatible_with_topic,
+)
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.domain import ExtractedQuestion, IQuestionRepository, LlmProfile, PipelineRole
 from src.infrastructure.llm.openai_structured_generator import _strip_json_fences
@@ -18,6 +26,7 @@ from src.infrastructure.llm.openai_vision import OpenAiCompatibleClientFactory
 from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
 
 _CHAT_BATCH_SIZE = 5
+_GEMMA_BATCH_SIZE = 10
 _EMBED_BATCH_SIZE = 64
 _MIN_EMBED_SIMILARITY = 0.68
 _MIN_AXIS_MARGIN = 0.015
@@ -75,6 +84,22 @@ _CONTRAST_PROTOTYPES: tuple[tuple[str, str, str], ...] = (
 )
 
 
+@dataclass(frozen=True)
+class _SubtopicSpec:
+    id: str
+    title: str
+    scope: TopicScope
+
+
+@dataclass(frozen=True)
+class _AxisSpec:
+    id: str
+    title: str
+    description: str
+    scope: TopicScope
+    children: tuple[_SubtopicSpec, ...]
+
+
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b, strict=False))
     na = math.sqrt(sum(x * x for x in a))
@@ -84,22 +109,47 @@ def _cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
-def _build_axes_specs(nodes: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
-    """Returns [(axis_id, axis_title, rich_description)] for every root axis in the notice."""
-    specs: list[tuple[str, str, str]] = []
+def _build_axis_hierarchy(
+    nodes: list[dict[str, Any]],
+    profile: NoticeJurisdictionProfile,
+) -> list[_AxisSpec]:
+    """Builds root axes with their full child subtopics and inferred jurisdiction scopes."""
+    specs: list[_AxisSpec] = []
     for root in nodes:
         rid = str(root.get("id", "")).strip()
         title = str(root.get("title", "")).strip()
         if not rid or not title:
             continue
-        children = root.get("children") or []
-        sub_preview = "; ".join(
-            str(c.get("title", "")).strip()
-            for c in children[:10]
-            if str(c.get("title", "")).strip()
+        raw_children = root.get("children") or []
+        children: list[_SubtopicSpec] = []
+        for child in raw_children:
+            cid = str(child.get("id", "")).strip()
+            ctitle = str(child.get("title", "")).strip()
+            if not cid or not ctitle:
+                continue
+            c_scope = infer_topic_scope(
+                topic_title=ctitle,
+                parent_title=title,
+                profile=profile,
+            )
+            children.append(_SubtopicSpec(id=cid, title=ctitle, scope=c_scope))
+
+        axis_scope = infer_topic_scope(
+            topic_title=title,
+            parent_title=None,
+            profile=profile,
         )
-        desc = f"{title}: {sub_preview[:420]}" if sub_preview else title
-        specs.append((rid, title, desc))
+        sub_preview = "; ".join(c.title for c in children[:18])
+        desc = f"{title}: {sub_preview[:580]}" if sub_preview else title
+        specs.append(
+            _AxisSpec(
+                id=rid,
+                title=title,
+                description=desc,
+                scope=axis_scope,
+                children=tuple(children),
+            )
+        )
     return specs
 
 
@@ -128,7 +178,7 @@ def _discover_ollama_embed_endpoint(profile: LlmProfile | None) -> tuple[str, st
 
 
 class LlmQuestionTopicClassifier:
-    """Classifies exam questions against a PublicNotice's axes via semantic embeddings or LLM."""
+    """Hierarchical 2-stage classifier (Axis -> Subtopic) with deterministic jurisdiction guard."""
 
     def __init__(
         self,
@@ -189,9 +239,20 @@ class LlmQuestionTopicClassifier:
         if notice is None:
             raise ValueError(f"Edital '{notice_id}' não encontrado.")
 
-        axes_specs = _build_axes_specs(notice.get("extracted_nodes") or [])
+        notice_title = str(notice.get("title", ""))
+        notice_raw_text = str(notice.get("raw_text", "") or "")
+        jurisdiction = extract_notice_jurisdiction(notice_title, notice_raw_text)
+        axes_specs = _build_axis_hierarchy(notice.get("extracted_nodes") or [], jurisdiction)
         if not axes_specs:
             raise ValueError("Este edital não possui eixos/tópicos extraídos.")
+
+        node_meta: dict[str, tuple[TopicScope, str]] = {}
+        axis_by_id: dict[str, _AxisSpec] = {}
+        for ax in axes_specs:
+            axis_by_id[ax.id] = ax
+            node_meta[ax.id] = (ax.scope, ax.title)
+            for child in ax.children:
+                node_meta[child.id] = (child.scope, child.title)
 
         if force:
             self._notices.clear_classifications(notice_id)
@@ -223,22 +284,33 @@ class LlmQuestionTopicClassifier:
 
         if is_ollama_gemma4 and profile is not None:
             model_used = profile.model_id
-            gemma_batch = 10
-            for i in range(0, len(to_process), gemma_batch):
-                chunk = to_process[i : i + gemma_batch]
-                batch_result = self._classify_batch_via_ollama_chat(
+            for i in range(0, len(to_process), _GEMMA_BATCH_SIZE):
+                chunk = to_process[i : i + _GEMMA_BATCH_SIZE]
+                stage1 = self._classify_batch_via_ollama_chat(
                     profile=profile,
-                    notice_title=str(notice.get("title", "")),
+                    notice_title=notice_title,
+                    jurisdiction=jurisdiction,
                     axes_specs=axes_specs,
                     questions=chunk,
                 )
+                stage2 = self._refine_subtopics_via_ollama_chat(
+                    profile=profile,
+                    notice_title=notice_title,
+                    jurisdiction=jurisdiction,
+                    axis_by_id=axis_by_id,
+                    stage1_map=stage1,
+                    questions=chunk,
+                )
+                guarded = self._apply_jurisdiction_guard(
+                    chunk, stage2, jurisdiction, node_meta
+                )
                 self._notices.save_classifications(
                     notice_id,
-                    batch_result,
+                    guarded,
                     model_name=model_used,
                     classified_at=now_iso,
                 )
-                newly_classified += len(batch_result)
+                newly_classified += len(guarded)
         elif embed_target is not None:
             ollama_base, embed_model = embed_target
             model_used = embed_model
@@ -246,7 +318,10 @@ class LlmQuestionTopicClassifier:
                 notice_id=notice_id,
                 ollama_base=ollama_base,
                 embed_model=embed_model,
+                jurisdiction=jurisdiction,
                 axes_specs=axes_specs,
+                axis_by_id=axis_by_id,
+                node_meta=node_meta,
                 questions=to_process,
                 now_iso=now_iso,
             )
@@ -259,24 +334,61 @@ class LlmQuestionTopicClassifier:
             model_used = profile.model_id
             for i in range(0, len(to_process), _CHAT_BATCH_SIZE):
                 chunk = to_process[i : i + _CHAT_BATCH_SIZE]
-                batch_result = self._classify_batch_via_chat(
+                stage1 = self._classify_batch_via_chat(
                     profile=profile,
-                    notice_title=str(notice.get("title", "")),
+                    notice_title=notice_title,
+                    jurisdiction=jurisdiction,
                     axes_specs=axes_specs,
                     questions=chunk,
                 )
+                stage2 = self._refine_subtopics_via_chat(
+                    profile=profile,
+                    notice_title=notice_title,
+                    jurisdiction=jurisdiction,
+                    axis_by_id=axis_by_id,
+                    stage1_map=stage1,
+                    questions=chunk,
+                )
+                guarded = self._apply_jurisdiction_guard(
+                    chunk, stage2, jurisdiction, node_meta
+                )
                 self._notices.save_classifications(
                     notice_id,
-                    batch_result,
+                    guarded,
                     model_name=model_used,
                     classified_at=now_iso,
                 )
-                newly_classified += len(batch_result)
+                newly_classified += len(guarded)
 
         summary = self.get_summary(notice_id, board=board)
         summary["newly_classified"] = newly_classified
         summary["model_used"] = model_used
         return summary
+
+    def _apply_jurisdiction_guard(
+        self,
+        questions: list[ExtractedQuestion],
+        assignments: dict[str, str | None],
+        jurisdiction: NoticeJurisdictionProfile,
+        node_meta: dict[str, tuple[TopicScope, str]],
+    ) -> dict[str, str | None]:
+        guarded: dict[str, str | None] = {}
+        for q in questions:
+            tid = assignments.get(q.uid)
+            if tid is None:
+                guarded[q.uid] = None
+                continue
+            scope, title = node_meta.get(tid, ("GERAL_FEDERAL", ""))
+            if is_question_compatible_with_topic(
+                question=q,
+                notice_profile=jurisdiction,
+                topic_scope=scope,
+                topic_title=title,
+            ):
+                guarded[q.uid] = tid
+            else:
+                guarded[q.uid] = None
+        return guarded
 
     def _classify_via_ollama_embeddings(
         self,
@@ -284,23 +396,26 @@ class LlmQuestionTopicClassifier:
         notice_id: str,
         ollama_base: str,
         embed_model: str,
-        axes_specs: list[tuple[str, str, str]],
+        jurisdiction: NoticeJurisdictionProfile,
+        axes_specs: list[_AxisSpec],
+        axis_by_id: dict[str, _AxisSpec],
+        node_meta: dict[str, tuple[TopicScope, str]],
         questions: list[ExtractedQuestion],
         now_iso: str,
     ) -> int:
         if not questions:
             return 0
 
-        all_titles_blob = " ".join(title for _, title, _ in axes_specs)
+        all_titles_blob = " ".join(ax.title for ax in axes_specs)
         active_contrasts = [
             desc
             for _key, cover_re, desc in _CONTRAST_PROTOTYPES
             if not re.search(cover_re, all_titles_blob, re.IGNORECASE)
         ]
 
-        axis_ids = [aid for aid, _, _ in axes_specs]
+        axis_ids = [ax.id for ax in axes_specs]
         prefix = "classification: " if "nomic" in embed_model.lower() else ""
-        axis_texts = [f"{prefix}{desc}" for _, _, desc in axes_specs]
+        axis_texts = [f"{prefix}{ax.description}" for ax in axes_specs]
         proto_texts = axis_texts + [f"{prefix}{c}" for c in active_contrasts]
 
         proto_resp = httpx.post(
@@ -312,6 +427,22 @@ class LlmQuestionTopicClassifier:
         proto_vecs: list[list[float]] = proto_resp.json()["embeddings"]
         axis_vecs = proto_vecs[: len(axis_ids)]
         contrast_vecs = proto_vecs[len(axis_ids) :]
+
+        # Precompute subtopic embeddings for axes with >= 2 children
+        sub_vecs_by_axis: dict[str, list[tuple[str, list[float]]]] = {}
+        for ax in axes_specs:
+            if len(ax.children) >= 2:
+                sub_inputs = [f"{prefix}{ax.title}: {c.title}" for c in ax.children]
+                s_resp = httpx.post(
+                    f"{ollama_base}/api/embed",
+                    json={"model": embed_model, "input": sub_inputs},
+                    timeout=60.0,
+                )
+                s_resp.raise_for_status()
+                s_vecs: list[list[float]] = s_resp.json()["embeddings"]
+                sub_vecs_by_axis[ax.id] = [
+                    (c.id, vec) for c, vec in zip(ax.children, s_vecs, strict=False)
+                ]
 
         total_saved = 0
         for i in range(0, len(questions), _EMBED_BATCH_SIZE):
@@ -345,49 +476,110 @@ class LlmQuestionTopicClassifier:
                 )
                 if low_conf or best_contrast >= best_axis_score or ambiguous:
                     batch_map[q.uid] = None
+                    continue
+
+                # Stage 2: pick best subtopic within the matched axis
+                ax = axis_by_id[best_axis_id]
+                if len(ax.children) == 1:
+                    batch_map[q.uid] = ax.children[0].id
+                elif best_axis_id in sub_vecs_by_axis:
+                    sub_scores = [
+                        (_cosine_similarity(qv, sv), cid)
+                        for cid, sv in sub_vecs_by_axis[best_axis_id]
+                    ]
+                    sub_scores.sort(reverse=True)
+                    batch_map[q.uid] = sub_scores[0][1]
                 else:
                     batch_map[q.uid] = best_axis_id
 
+            guarded = self._apply_jurisdiction_guard(chunk, batch_map, jurisdiction, node_meta)
             self._notices.save_classifications(
                 notice_id,
-                batch_map,
+                guarded,
                 model_name=embed_model,
                 classified_at=now_iso,
             )
-            total_saved += len(batch_map)
+            total_saved += len(guarded)
         return total_saved
 
-    def _classify_batch_via_ollama_chat(
+    def _build_stage1_messages(
         self,
         *,
-        profile: LlmProfile,
         notice_title: str,
-        axes_specs: list[tuple[str, str, str]],
+        jurisdiction: NoticeJurisdictionProfile,
+        axes_specs: list[_AxisSpec],
         questions: list[ExtractedQuestion],
-    ) -> dict[str, str | None]:
-        """Fast Portuguese-native JSON classification via Ollama /api/chat (think=False)."""
-        idx_to_id = {idx: aid for idx, (aid, _, _) in enumerate(axes_specs, start=1)}
-        valid_ids = set(idx_to_id.values())
+    ) -> tuple[str, str]:
         axes_lines = "\n".join(
-            f"{idx} = {title} ({desc[:160]})"
-            for idx, (_, title, desc) in enumerate(axes_specs, start=1)
+            f"{idx} = [{ax.scope}] {ax.title} — {ax.description[:320]}"
+            for idx, ax in enumerate(axes_specs, start=1)
         )
         items_payload = [
-            {"uid": q.uid, "statement": q.statement.raw[:340]}
+            {
+                "uid": q.uid,
+                "organ": q.metadata.organ or "Desconhecido",
+                "statement": q.statement.raw[:380],
+            }
             for q in questions
         ]
         system_msg = (
-            "Você é um classificador rigoroso de questões de concursos públicos brasileiros. "
-            "Associe cada questão ao número do eixo correspondente do edital abaixo, ou 0 se "
-            "a questão NÃO pertencer a nenhum eixo deste edital (ex.: questão de TI em edital "
-            "sem TI, ou questão de Matemática em Legislação). "
+            "Você é um classificador rigoroso de questões de concursos públicos brasileiros.\n"
+            f"Escopo do edital: {jurisdiction.describe_for_prompt()}.\n"
+            "REGRAS OBRIGATÓRIAS:\n"
+            "1. Associe cada questão ao número do eixo correspondente do edital, ou 0 se a "
+            "questão NÃO pertencer a nenhum eixo deste edital.\n"
+            "2. Para eixos marcados [LOCAL_EXCLUSIVO] (ex.: Legislação Institucional, Lei "
+            "Orgânica, Regimento Interno, resoluções/estatutos estaduais), REJEITE (retorne 0) "
+            "qualquer questão que cobre norma interna, código de ética, regimento ou lei estadual "
+            "de OUTRO órgão/estado (ex.: TRT, TJ, TRF, STJ, CNJ, PDPJ-Br, TCE de outro estado).\n"
+            "3. Para [FAMILIA_INSTITUCIONAL] (ex.: Controle Externo geral), aceite questões de "
+            "outros Tribunais de Contas APENAS se cobrarem regras gerais (CF/88, NBASP, auditoria) "
+            "sem citar lei específica de outro estado.\n"
             'Responda APENAS JSON válido: {"results": [{"uid": "...", "axis": 0}]}.'
         )
         user_msg = (
             f"Edital: {notice_title}\n"
-            f"0 = NENHUM (fora deste edital)\n{axes_lines}\n\n"
+            f"0 = NENHUM (fora deste edital ou jurisdição incompatível)\n{axes_lines}\n\n"
             f"Questões:\n{json.dumps(items_payload, ensure_ascii=False)}"
         )
+        return system_msg, user_msg
+
+    def _build_stage2_messages(
+        self,
+        *,
+        notice_title: str,
+        jurisdiction: NoticeJurisdictionProfile,
+        axis: _AxisSpec,
+        questions: list[ExtractedQuestion],
+    ) -> tuple[str, str]:
+        sub_lines = "\n".join(
+            f"{idx} = [{sub.scope}] {sub.title}"
+            for idx, sub in enumerate(axis.children, start=1)
+        )
+        items_payload = [
+            {
+                "uid": q.uid,
+                "organ": q.metadata.organ or "Desconhecido",
+                "statement": q.statement.raw[:380],
+            }
+            for q in questions
+        ]
+        system_msg = (
+            "Você é um classificador de subtópicos de edital de concurso público.\n"
+            f"Edital: {notice_title} ({jurisdiction.describe_for_prompt()}).\n"
+            f"Eixo selecionado: {axis.title}.\n"
+            "Escolha o número do SUBTÓPICO mais específico que corresponde diretamente ao assunto "
+            "da questão, ou 0 se a questão cobrar norma/lei de outro órgão/estado incompatível "
+            "com os subtópicos [LOCAL_EXCLUSIVO] abaixo.\n"
+            'Responda APENAS JSON válido: {"results": [{"uid": "...", "axis": 0}]}.'
+        )
+        user_msg = (
+            f"0 = NENHUM (fora do escopo/jurisdição deste eixo)\n{sub_lines}\n\n"
+            f"Questões:\n{json.dumps(items_payload, ensure_ascii=False)}"
+        )
+        return system_msg, user_msg
+
+    def _call_ollama_chat(self, profile: LlmProfile, system_msg: str, user_msg: str) -> str:
         ollama_base = re.sub(r"/v1/?$", "", profile.base_url.rstrip("/"))
         resp = httpx.post(
             f"{ollama_base}/api/chat",
@@ -405,38 +597,85 @@ class LlmQuestionTopicClassifier:
             timeout=90.0,
         )
         resp.raise_for_status()
-        raw_content = str(resp.json().get("message", {}).get("content", "") or "")
+        return str(resp.json().get("message", {}).get("content", "") or "")
+
+    def _classify_batch_via_ollama_chat(
+        self,
+        *,
+        profile: LlmProfile,
+        notice_title: str,
+        jurisdiction: NoticeJurisdictionProfile,
+        axes_specs: list[_AxisSpec],
+        questions: list[ExtractedQuestion],
+    ) -> dict[str, str | None]:
+        idx_to_id = {idx: ax.id for idx, ax in enumerate(axes_specs, start=1)}
+        valid_ids = set(idx_to_id.values())
+        system_msg, user_msg = self._build_stage1_messages(
+            notice_title=notice_title,
+            jurisdiction=jurisdiction,
+            axes_specs=axes_specs,
+            questions=questions,
+        )
+        raw_content = self._call_ollama_chat(profile, system_msg, user_msg)
         return self._parse_chat_classification_json(raw_content, questions, idx_to_id, valid_ids)
+
+    def _refine_subtopics_via_ollama_chat(
+        self,
+        *,
+        profile: LlmProfile,
+        notice_title: str,
+        jurisdiction: NoticeJurisdictionProfile,
+        axis_by_id: dict[str, _AxisSpec],
+        stage1_map: dict[str, str | None],
+        questions: list[ExtractedQuestion],
+    ) -> dict[str, str | None]:
+        final_map: dict[str, str | None] = dict(stage1_map)
+        by_axis: dict[str, list[ExtractedQuestion]] = {}
+        for q in questions:
+            aid = stage1_map.get(q.uid)
+            if not aid or aid not in axis_by_id:
+                continue
+            ax = axis_by_id[aid]
+            if len(ax.children) == 1:
+                final_map[q.uid] = ax.children[0].id
+            elif len(ax.children) >= 2:
+                by_axis.setdefault(aid, []).append(q)
+
+        for aid, ax_qs in by_axis.items():
+            ax = axis_by_id[aid]
+            idx_to_sub = {idx: sub.id for idx, sub in enumerate(ax.children, start=1)}
+            valid_sub_ids = set(idx_to_sub.values())
+            system_msg, user_msg = self._build_stage2_messages(
+                notice_title=notice_title,
+                jurisdiction=jurisdiction,
+                axis=ax,
+                questions=ax_qs,
+            )
+            raw_content = self._call_ollama_chat(profile, system_msg, user_msg)
+            sub_map = self._parse_chat_classification_json(
+                raw_content, ax_qs, idx_to_sub, valid_sub_ids
+            )
+            for uid, sub_id in sub_map.items():
+                final_map[uid] = sub_id
+        return final_map
 
     def _classify_batch_via_chat(
         self,
         *,
         profile: LlmProfile,
         notice_title: str,
-        axes_specs: list[tuple[str, str, str]],
+        jurisdiction: NoticeJurisdictionProfile,
+        axes_specs: list[_AxisSpec],
         questions: list[ExtractedQuestion],
     ) -> dict[str, str | None]:
-        idx_to_id = {idx: aid for idx, (aid, _, _) in enumerate(axes_specs, start=1)}
+        idx_to_id = {idx: ax.id for idx, ax in enumerate(axes_specs, start=1)}
         valid_ids = set(idx_to_id.values())
-        axes_lines = "\n".join(
-            f"{idx} = {title} ({desc[:140]})"
-            for idx, (_, title, desc) in enumerate(axes_specs, start=1)
+        system_msg, user_msg = self._build_stage1_messages(
+            notice_title=notice_title,
+            jurisdiction=jurisdiction,
+            axes_specs=axes_specs,
+            questions=questions,
         )
-        items_payload = [
-            {"uid": q.uid, "statement": q.statement.raw[:320]}
-            for q in questions
-        ]
-        system_msg = (
-            "Você classifica questões de concurso nos eixos do edital abaixo. "
-            "Retorne 0 se a questão NÃO pertencer a nenhum eixo deste edital. "
-            'Responda APENAS JSON válido: {"results": [{"uid": "...", "axis": 0}]}.'
-        )
-        user_msg = (
-            f"Edital: {notice_title}\n"
-            f"0 = NENHUM (fora deste edital)\n{axes_lines}\n\n"
-            f"Questões:\n{json.dumps(items_payload, ensure_ascii=False)}"
-        )
-
         client = self._factory.create(profile)
         completion = client.chat.completions.create(
             model=profile.model_id,
@@ -449,6 +688,59 @@ class LlmQuestionTopicClassifier:
         )
         raw_content = str(completion.choices[0].message.content or "")
         return self._parse_chat_classification_json(raw_content, questions, idx_to_id, valid_ids)
+
+    def _refine_subtopics_via_chat(
+        self,
+        *,
+        profile: LlmProfile,
+        notice_title: str,
+        jurisdiction: NoticeJurisdictionProfile,
+        axis_by_id: dict[str, _AxisSpec],
+        stage1_map: dict[str, str | None],
+        questions: list[ExtractedQuestion],
+    ) -> dict[str, str | None]:
+        final_map: dict[str, str | None] = dict(stage1_map)
+        by_axis: dict[str, list[ExtractedQuestion]] = {}
+        for q in questions:
+            aid = stage1_map.get(q.uid)
+            if not aid or aid not in axis_by_id:
+                continue
+            ax = axis_by_id[aid]
+            if len(ax.children) == 1:
+                final_map[q.uid] = ax.children[0].id
+            elif len(ax.children) >= 2:
+                by_axis.setdefault(aid, []).append(q)
+
+        if not by_axis:
+            return final_map
+
+        client = self._factory.create(profile)
+        for aid, ax_qs in by_axis.items():
+            ax = axis_by_id[aid]
+            idx_to_sub = {idx: sub.id for idx, sub in enumerate(ax.children, start=1)}
+            valid_sub_ids = set(idx_to_sub.values())
+            system_msg, user_msg = self._build_stage2_messages(
+                notice_title=notice_title,
+                jurisdiction=jurisdiction,
+                axis=ax,
+                questions=ax_qs,
+            )
+            completion = client.chat.completions.create(
+                model=profile.model_id,
+                messages=[
+                    {"role": "system", "content": system_msg},
+                    {"role": "user", "content": user_msg},
+                ],
+                temperature=0.0,
+                max_tokens=2048,
+            )
+            raw_content = str(completion.choices[0].message.content or "")
+            sub_map = self._parse_chat_classification_json(
+                raw_content, ax_qs, idx_to_sub, valid_sub_ids
+            )
+            for uid, sub_id in sub_map.items():
+                final_map[uid] = sub_id
+        return final_map
 
     def _parse_chat_classification_json(
         self,

@@ -611,6 +611,15 @@ export function ExamTab({
   } | null>(null);
   const [classifying, setClassifying] = useState(false);
   const [clsError, setClsError] = useState<string | null>(null);
+  const [expandedAxes, setExpandedAxes] = useState<ReadonlySet<string>>(() => new Set());
+
+  const toggleExpandAxis = (id: string) =>
+    setExpandedAxes((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const selectedNotice = useMemo(
     () => notices.find((n) => n.id === selectedNoticeId) ?? null,
@@ -887,27 +896,57 @@ export function ExamTab({
   };
 
   const renderTopicNodes = (nodes: readonly SyllabusNode[], depth = 0) => (
-    <ul className={depth > 0 ? "ml-4 border-l border-slate-200 pl-2" : "space-y-1"}>
+    <ul className={depth > 0 ? "ml-5 mt-1 space-y-0.5 border-l border-slate-200 pl-3" : "space-y-1"}>
       {nodes.map((node) => {
         const count = meta.data?.counts.get(node.id) ?? 0;
         const checked = selectedTopics.includes(node.id);
+        const hasChildren = node.children.length > 0;
+        const isExpanded = !selectedNotice || expandedAxes.has(node.id);
         return (
           <li key={node.id}>
-            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-sm hover:bg-slate-50">
-              <span className="flex items-center gap-2 text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => toggleTopic(node.id)}
-                  className="accent-indigo-600"
-                />
-                <span>{node.title}</span>
-              </span>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-600">
-                {count}
-              </span>
-            </label>
-            {depth === 0 && !selectedNotice && node.children.length > 0 && renderTopicNodes(node.children, depth + 1)}
+            <div className="flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-slate-50">
+              {selectedNotice && hasChildren ? (
+                <button
+                  type="button"
+                  onClick={() => toggleExpandAxis(node.id)}
+                  aria-expanded={isExpanded}
+                  aria-label={`${isExpanded ? "Recolher" : "Expandir"} subtópicos de ${node.title}`}
+                  className="flex size-6 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-200/70 hover:text-slate-800"
+                >
+                  <MaterialIcon name={isExpanded ? "expand_more" : "chevron_right"} className="text-base" />
+                </button>
+              ) : selectedNotice && depth === 0 ? (
+                <span className="size-6 shrink-0" aria-hidden="true" />
+              ) : null}
+              <label className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 text-sm">
+                <span className="flex min-w-0 items-center gap-2 text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleTopic(node.id)}
+                    className="shrink-0 accent-indigo-600"
+                  />
+                  <span className={depth === 0 ? "font-medium text-slate-800" : "text-xs text-slate-600"}>
+                    {node.title}
+                  </span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {selectedNotice && hasChildren && (
+                    <span className="hidden rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 sm:inline">
+                      {node.children.length} subtópicos
+                    </span>
+                  )}
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-xs ${
+                      count > 0 ? "bg-slate-100 text-slate-700" : "bg-slate-50 text-slate-400"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </span>
+              </label>
+            </div>
+            {hasChildren && isExpanded && renderTopicNodes(node.children, depth + 1)}
           </li>
         );
       })}
@@ -938,6 +977,7 @@ export function ExamTab({
             onChange={(e) => {
               setSelectedNoticeId(e.target.value);
               setSelectedTopics([]);
+              setExpandedAxes(new Set());
             }}
           >
             <option value="">Nenhum / Estudo Livre</option>
@@ -948,6 +988,22 @@ export function ExamTab({
             ))}
           </select>
         </label>
+
+        {selectedNotice && !classifying && !clsError && clsSummary && clsSummary.pending === 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-2 text-xs text-slate-600">
+            <span>
+              Classificação por IA concluída ({clsSummary.matched} de {clsSummary.total} questões compatíveis com este edital)
+            </span>
+            <button
+              type="button"
+              onClick={() => void runLlmClassification(true)}
+              className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50"
+            >
+              <MaterialIcon name="refresh" className="text-sm" />
+              Reclassificar subtópicos
+            </button>
+          </div>
+        )}
 
         {selectedNotice && (classifying || clsError || (clsSummary && clsSummary.pending > 0)) && (() => {
           const total = clsSummary?.total ?? 0;

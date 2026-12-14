@@ -59,6 +59,21 @@ describe("SyllabusExtractorService — TCE GO - TI", () => {
     const gov = nodes[8]!;
     expect(gov.children.some((c) => c.title.includes("14.133/2021"))).toBe(true);
   });
+
+  it("joins mid-sentence wrapped lowercase lines without breaking subtopics", () => {
+    const wrapped = [
+      "Noções de Controle Externo",
+      "Técnicas e procedimentos de auditoria: exame",
+      "documental, inspeção física, conferência de cálculos; processo",
+      "de controle externo, contraditório e ampla defesa.",
+    ].join("\n");
+    const nodes = new SyllabusExtractorService().extract(wrapped, "tce-adm");
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]?.children.map((c) => c.title)).toEqual([
+      "Técnicas e procedimentos de auditoria: exame documental, inspeção física, conferência de cálculos",
+      "processo de controle externo, contraditório e ampla defesa",
+    ]);
+  });
 });
 
 describe("RegisterPublicNoticeUseCase & ListPublicNoticesUseCase", () => {

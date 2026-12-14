@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Unit tests for LLM-based semantic question-to-notice classification."""
+"""Unit tests for 2-stage hierarchical LLM topic classification + jurisdiction guard."""
 
 from __future__ import annotations
 
@@ -25,17 +25,19 @@ from src.infrastructure.persistence.sqlite_repositories import (
 )
 
 
-class _FakeClientFactory:
-    def __init__(self, payload: dict[str, Any]) -> None:
-        self._payload = payload
+class _SequentialFakeClientFactory:
+    def __init__(self, payloads: list[dict[str, Any]]) -> None:
+        self._payloads = list(payloads)
+        self._idx = 0
 
     def create(self, profile: LlmProfile) -> Any:
         _ = profile
-        content = json.dumps(self._payload)
 
         def _create(**_kwargs: Any) -> Any:
+            payload = self._payloads[min(self._idx, len(self._payloads) - 1)]
+            self._idx += 1
             return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))]
             )
 
         return SimpleNamespace(
@@ -43,7 +45,9 @@ class _FakeClientFactory:
         )
 
 
-def test_llm_question_topic_classifier_persists_matches_and_none(tmp_path: Path) -> None:
+def test_llm_question_topic_classifier_two_stage_subtopics_and_jurisdiction_guard(
+    tmp_path: Path,
+) -> None:
     db_path = tmp_path / "test.db"
     notices = SqlitePublicNoticeRepository(db_path)
     questions = SqliteQuestionRepository(db_path)
@@ -65,15 +69,28 @@ def test_llm_question_topic_classifier_persists_matches_and_none(tmp_path: Path)
 
     notices.save(
         {
-            "id": "edital-geral",
-            "title": "TCE GO - GERAL",
-            "raw_text": "Legislação Institucional\nLei Orgânica do TCE-GO.",
+            "id": "edital-tcego",
+            "title": "TCE GO - TI",
+            "raw_text": (
+                "Engenharia de Software\nScrum; Requisitos.\n"
+                "Legislação Institucional\nLei Orgânica do TCE-GO."
+            ),
             "extracted_nodes": [
                 {
-                    "id": "edital-geral-legis",
+                    "id": "edital-tcego-eng",
+                    "title": "Engenharia de Software",
+                    "children": [
+                        {"id": "edital-tcego-eng-1", "title": "Abordagens ágeis: Scrum e Kanban"},
+                        {"id": "edital-tcego-eng-2", "title": "Engenharia de requisitos"},
+                    ],
+                },
+                {
+                    "id": "edital-tcego-legis",
                     "title": "Legislação Institucional",
-                    "children": [{"id": "edital-geral-legis-1", "title": "Lei Orgânica do TCE-GO"}],
-                }
+                    "children": [
+                        {"id": "edital-tcego-legis-1", "title": "Lei Orgânica do TCE-GO"},
+                    ],
+                },
             ],
             "created_at": "2026-01-01T00:00:00Z",
         }
@@ -83,35 +100,59 @@ def test_llm_question_topic_classifier_persists_matches_and_none(tmp_path: Path)
     questions.save_many(
         [
             ExtractedQuestion(
-                uid="q-ti",
+                uid="q-scrum",
                 exam_uid="ex-1",
-                original_number=45,
-                metadata=BoardMetadata(board="FCC", year=2024, role="TI"),
+                original_number=1,
+                metadata=BoardMetadata(board="FGV", year=2024, organ="TJ-SC", role="TI"),
                 associated_text=None,
-                statement=LatexText("Protocolo SAN Fibre Channel e arquitetura de redes."),
+                statement=LatexText(
+                    "No framework Scrum, o Product Owner é responsável pelo backlog."
+                ),
                 alternatives=alts,
             ),
             ExtractedQuestion(
-                uid="q-legis",
+                uid="q-tcego-legis",
                 exam_uid="ex-1",
-                original_number=10,
-                metadata=BoardMetadata(board="FCC", year=2024, role="Geral"),
+                original_number=2,
+                metadata=BoardMetadata(board="FGV", year=2024, organ="TCE-GO", role="Geral"),
                 associated_text=None,
                 statement=LatexText(
                     "Segundo a Lei Orgânica do TCE-GO, compete ao Tribunal Pleno..."
                 ),
                 alternatives=alts,
             ),
+            ExtractedQuestion(
+                uid="q-trt3-leak",
+                exam_uid="ex-1",
+                original_number=3,
+                metadata=BoardMetadata(board="FGV", year=2024, organ="TRT-3", role="Geral"),
+                associated_text=None,
+                statement=LatexText(
+                    "Para os fins do Código de Ética do TRT3, NÃO se consideram presentes:"
+                ),
+                alternatives=alts,
+            ),
         ]
     )
 
-    fake_factory = _FakeClientFactory(
-        {
-            "results": [
-                {"uid": "q-ti", "topic_id": "NONE"},
-                {"uid": "q-legis", "topic_id": "edital-geral-legis"},
-            ]
-        }
+    # Stage 1 maps all 3 (even hallucinating q-trt3-leak into Legislação Institucional);
+    # Stage 2 refines q-scrum into subtopic 1 (edital-tcego-eng-1);
+    # Deterministic guard MUST reject q-trt3-leak!
+    fake_factory = _SequentialFakeClientFactory(
+        [
+            {
+                "results": [
+                    {"uid": "q-scrum", "axis": 1},
+                    {"uid": "q-tcego-legis", "axis": 2},
+                    {"uid": "q-trt3-leak", "axis": 2},
+                ]
+            },
+            {
+                "results": [
+                    {"uid": "q-scrum", "axis": 1},
+                ]
+            },
+        ]
     )
     classifier = LlmQuestionTopicClassifier(
         notices_repo=notices,
@@ -121,17 +162,18 @@ def test_llm_question_topic_classifier_persists_matches_and_none(tmp_path: Path)
         prefer_ollama_embeddings=False,
     )
 
-    res = classifier.classify_notice("edital-geral", board="FCC", batch_limit=20)
-    assert res["classified_count"] == 2
-    assert res["matched_count"] == 1
+    res = classifier.classify_notice("edital-tcego", board="FGV", batch_limit=20)
+    assert res["classified_count"] == 3
+    assert res["matched_count"] == 2
     assert res["unmatched_count"] == 1
     assert res["pending_count"] == 0
     assert res["classifications"] == {
-        "q-ti": None,
-        "q-legis": "edital-geral-legis",
+        "q-scrum": "edital-tcego-eng-1",
+        "q-tcego-legis": "edital-tcego-legis-1",
+        "q-trt3-leak": None,
     }
 
-    # Re-reading from SQLite preserves persisted classifications including explicit None
-    summary = classifier.get_summary("edital-geral", board="FCC")
-    assert summary["classifications"]["q-ti"] is None
-    assert summary["classifications"]["q-legis"] == "edital-geral-legis"
+    summary = classifier.get_summary("edital-tcego", board="FGV")
+    assert summary["classifications"]["q-scrum"] == "edital-tcego-eng-1"
+    assert summary["classifications"]["q-tcego-legis"] == "edital-tcego-legis-1"
+    assert summary["classifications"]["q-trt3-leak"] is None

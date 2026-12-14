@@ -11,7 +11,7 @@ const isAllUpper = (line: string): boolean => !/[a-záéíóúâêôãõç]/.tes
 const isHeadingLine = (line: string): boolean => {
   if (!line || isAllUpper(line)) return false;
   if (line.length > 120) return false;
-  if (/[.;:]$/.test(line) || line.includes(";")) return false;
+  if (/[.;:]$/.test(line) || line.includes(";") || line.includes(":")) return false;
   return true;
 };
 
@@ -29,9 +29,9 @@ const isContinuationLine = (prevItem: string, nextLine: string): boolean => {
   if (!prevItem || !nextLine) return false;
   if (/[.;:]$/.test(prevItem)) return false;
   if (TRAILING_CONNECTOR_RE.test(prevItem)) return true;
-  // Single-word orphan wrap (e.g. "Informação." after "Política de Segurança da")
-  const words = nextLine.replace(/[.;:]+$/, "").trim().split(/\s+/);
-  if (words.length <= 2 && /^[a-záéíóúâêôãõç]/.test(nextLine)) return true;
+  // Any line starting with a lowercase letter after an unterminated phrase is a PDF/paste wrap
+  // (e.g. "exame\ndocumental, inspeção física..." or "processo\nde controle externo...")
+  if (/^[a-záéíóúâêôãõç]/.test(nextLine)) return true;
   return false;
 };
 
