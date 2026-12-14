@@ -420,11 +420,11 @@ _DEFAULT_PROFILES = (
     ),
     LlmProfile(
         id="prof-ollama",
-        name="Ollama local (DeepSeek R1 1.5B)",
+        name="Ollama local (Gemma 4 E2B PT-BR)",
         kind="ollama",
         base_url="http://127.0.0.1:11434/v1",
         api_key="",
-        model_id="deepseek-r1:1.5b",
+        model_id="gemma4:e2b",
         role="parser_helper",
         is_active=False,
     ),

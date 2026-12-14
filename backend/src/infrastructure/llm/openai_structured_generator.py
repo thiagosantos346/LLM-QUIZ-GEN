@@ -9,6 +9,8 @@ import uuid
 from dataclasses import replace
 from typing import Any
 
+import httpx
+
 from src.application.services.math_normalizer import normalize_math_to_latex
 from src.domain import (
     AlternativeMap,
@@ -215,15 +217,37 @@ class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
             '"explanation": "Por que B está incorreta..."}]}]}'
         )
         for _attempt in range(2):
-            resp = client.chat.completions.create(
-                model=profile.model_id,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=0.25,
-            )
-            raw = resp.choices[0].message.content or ""
+            if profile.kind == "ollama" and (
+                "gemma4" in profile.model_id.lower() or "gemma-4" in profile.model_id.lower()
+            ):
+                ollama_base = re.sub(r"/v1/?$", "", profile.base_url.rstrip("/"))
+                http_resp = httpx.post(
+                    f"{ollama_base}/api/chat",
+                    json={
+                        "model": profile.model_id,
+                        "think": False,
+                        "stream": False,
+                        "format": "json",
+                        "options": {"temperature": 0.25, "num_predict": 2048},
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                    },
+                    timeout=120.0,
+                )
+                http_resp.raise_for_status()
+                raw = str(http_resp.json().get("message", {}).get("content", "") or "")
+            else:
+                resp = client.chat.completions.create(
+                    model=profile.model_id,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    temperature=0.25,
+                )
+                raw = resp.choices[0].message.content or ""
             try:
                 parsed: dict[str, Any] = json.loads(_strip_json_fences(raw))
                 items = parsed["questions"]

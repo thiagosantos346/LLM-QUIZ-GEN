@@ -32,14 +32,14 @@ class _MockHttpOllamaRuntime(ILocalLlmRuntimePort):
             vram_used_mb=1100,
             loaded_models=(
                 LoadedModelInfo(
-                    name="deepseek-r1:1.5b", size_vram_mb=1100, size_total_mb=1120
+                    name="gemma4:e2b", size_vram_mb=3200, size_total_mb=3260
                 ),
             ),
             installed_models=(
                 InstalledModelInfo(
-                    name="deepseek-r1:1.5b",
-                    size_mb=1120,
-                    modified_at="2026-12-01T09:00:00Z",
+                    name="gemma4:e2b",
+                    size_mb=3260,
+                    modified_at="2026-12-14T09:00:00Z",
                 ),
                 InstalledModelInfo(
                     name="nomic-embed-text:latest",
@@ -83,8 +83,8 @@ def assert_status_and_presets(status_resp: Any) -> None:
     assert body["vram_total_mb"] == 4096
     assert len(body["installed_models"]) == 2
     by_name = {p["model_name"]: p["is_installed"] for p in body["presets"]}
-    assert set(by_name.keys()) == {"deepseek-r1:1.5b", "nomic-embed-text"}
-    assert by_name["deepseek-r1:1.5b"] is True
+    assert set(by_name.keys()) == {"gemma4:e2b", "nomic-embed-text"}
+    assert by_name["gemma4:e2b"] is True
     assert by_name["nomic-embed-text"] is True
 
 

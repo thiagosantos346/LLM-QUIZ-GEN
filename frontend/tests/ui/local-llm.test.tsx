@@ -47,14 +47,14 @@ describe("UI flow: Motor Local Desacoplado (GTX 1650) & Roteamento por Papel", (
       within(dialog).queryByRole("button", { name: /Atualizar Modelo/ })
     ).not.toBeInTheDocument();
 
-    // Only the 2 official lightweight presets are shown (deepseek-r1:1.5b & nomic-embed-text)
-    expect(within(dialog).getByText("DeepSeek R1 Distill 1.5B • Q4_K_M")).toBeInTheDocument();
+    // Only the 2 official lightweight presets are shown (gemma4:e2b & nomic-embed-text)
+    expect(within(dialog).getByText("Gemma 4 E2B • Q4_K_M (PT-BR)")).toBeInTheDocument();
     expect(within(dialog).getByText("Nomic Embed Text • RAG Local")).toBeInTheDocument();
     expect(within(dialog).getAllByText("Pronto na Máquina")).toHaveLength(2);
 
-    // Activate deepseek-r1:1.5b in its role
+    // Activate gemma4:e2b in its role
     await user.click(
-      within(dialog).getByRole("button", { name: "Ativar no Papel (deepseek-r1:1.5b)" })
+      within(dialog).getByRole("button", { name: "Ativar no Papel (gemma4:e2b)" })
     );
 
     // Extra detected model can be activated

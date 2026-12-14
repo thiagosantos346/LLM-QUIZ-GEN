@@ -39,14 +39,14 @@ export interface LocalRuntimeStatusDto {
 
 export const FALLBACK_GTX_1650_PRESETS: readonly HardwarePresetDto[] = [
   {
-    model_name: "deepseek-r1:1.5b",
-    label: "DeepSeek R1 Distill 1.5B • Q4_K_M",
+    model_name: "gemma4:e2b",
+    label: "Gemma 4 E2B • Q4_K_M (PT-BR)",
     role: "blind_solver",
-    vram_estimate_mb: 1100,
-    size_gb: 1.1,
-    speed_hint: "Ultra rápido (~65 tok/s na GTX 1650)",
+    vram_estimate_mb: 3200,
+    size_gb: 3.2,
+    speed_hint: "Rápido (~40 tok/s na GTX 1650)",
     description:
-      "100% residente nos 4 GB de VRAM (~1.1 GB) para raciocínio, Blind Solver e geração local rápida.",
+      "Suporte nativo a português brasileiro (~3.2 GB Q4_K_M) para classificação de editais, Blind Solver e geração local.",
     is_installed: false,
   },
   {
@@ -131,7 +131,7 @@ export class HttpLocalLlmGateway implements ILocalLlmGateway {
 
 export class InMemoryLocalLlmGateway implements ILocalLlmGateway {
   private readonly installed: InstalledModelDto[] = [
-    { name: "deepseek-r1:1.5b", size_mb: 1120, modified_at: "2026-12-01T09:00:00Z" },
+    { name: "gemma4:e2b", size_mb: 3260, modified_at: "2026-12-14T09:00:00Z" },
     { name: "nomic-embed-text:latest", size_mb: 274, modified_at: "2026-12-01T09:01:00Z" },
     { name: "llama3.2:3b", size_mb: 2048, modified_at: "2026-12-01T09:05:00Z" },
   ];
@@ -149,7 +149,7 @@ export class InMemoryLocalLlmGateway implements ILocalLlmGateway {
       endpoint: "http://127.0.0.1:11434",
       vram_total_mb: 4096,
       vram_used_mb: 1100,
-      loaded_models: [{ name: "deepseek-r1:1.5b", size_vram_mb: 1100, size_total_mb: 1120 }],
+      loaded_models: [{ name: "gemma4:e2b", size_vram_mb: 3200, size_total_mb: 3260 }],
       installed_models: this.installed,
       presets: FALLBACK_GTX_1650_PRESETS.map((p) => ({
         ...p,

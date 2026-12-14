@@ -206,15 +206,40 @@ class LlmQuestionTopicClassifier:
         to_process = pending[: max(1, batch_limit)]
 
         profile = self._resolve_profile()
+        is_ollama_gemma4 = (
+            profile is not None
+            and profile.kind == "ollama"
+            and ("gemma4" in profile.model_id.lower() or "gemma-4" in profile.model_id.lower())
+        )
         embed_target = (
-            _discover_ollama_embed_endpoint(profile) if self._prefer_ollama_embeddings else None
+            _discover_ollama_embed_endpoint(profile)
+            if (self._prefer_ollama_embeddings and not is_ollama_gemma4)
+            else None
         )
 
         newly_classified = 0
         model_used = ""
         now_iso = datetime.now(UTC).isoformat()
 
-        if embed_target is not None:
+        if is_ollama_gemma4 and profile is not None:
+            model_used = profile.model_id
+            gemma_batch = 10
+            for i in range(0, len(to_process), gemma_batch):
+                chunk = to_process[i : i + gemma_batch]
+                batch_result = self._classify_batch_via_ollama_chat(
+                    profile=profile,
+                    notice_title=str(notice.get("title", "")),
+                    axes_specs=axes_specs,
+                    questions=chunk,
+                )
+                self._notices.save_classifications(
+                    notice_id,
+                    batch_result,
+                    model_name=model_used,
+                    classified_at=now_iso,
+                )
+                newly_classified += len(batch_result)
+        elif embed_target is not None:
             ollama_base, embed_model = embed_target
             model_used = embed_model
             newly_classified = self._classify_via_ollama_embeddings(
@@ -332,6 +357,57 @@ class LlmQuestionTopicClassifier:
             total_saved += len(batch_map)
         return total_saved
 
+    def _classify_batch_via_ollama_chat(
+        self,
+        *,
+        profile: LlmProfile,
+        notice_title: str,
+        axes_specs: list[tuple[str, str, str]],
+        questions: list[ExtractedQuestion],
+    ) -> dict[str, str | None]:
+        """Fast Portuguese-native JSON classification via Ollama /api/chat (think=False)."""
+        idx_to_id = {idx: aid for idx, (aid, _, _) in enumerate(axes_specs, start=1)}
+        valid_ids = set(idx_to_id.values())
+        axes_lines = "\n".join(
+            f"{idx} = {title} ({desc[:160]})"
+            for idx, (_, title, desc) in enumerate(axes_specs, start=1)
+        )
+        items_payload = [
+            {"uid": q.uid, "statement": q.statement.raw[:340]}
+            for q in questions
+        ]
+        system_msg = (
+            "Você é um classificador rigoroso de questões de concursos públicos brasileiros. "
+            "Associe cada questão ao número do eixo correspondente do edital abaixo, ou 0 se "
+            "a questão NÃO pertencer a nenhum eixo deste edital (ex.: questão de TI em edital "
+            "sem TI, ou questão de Matemática em Legislação). "
+            'Responda APENAS JSON válido: {"results": [{"uid": "...", "axis": 0}]}.'
+        )
+        user_msg = (
+            f"Edital: {notice_title}\n"
+            f"0 = NENHUM (fora deste edital)\n{axes_lines}\n\n"
+            f"Questões:\n{json.dumps(items_payload, ensure_ascii=False)}"
+        )
+        ollama_base = re.sub(r"/v1/?$", "", profile.base_url.rstrip("/"))
+        resp = httpx.post(
+            f"{ollama_base}/api/chat",
+            json={
+                "model": profile.model_id,
+                "think": False,
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": 0, "num_predict": 900},
+                "messages": [
+                    {"role": "system", "content": system_msg},
+                    {"role": "user", "content": user_msg},
+                ],
+            },
+            timeout=90.0,
+        )
+        resp.raise_for_status()
+        raw_content = str(resp.json().get("message", {}).get("content", "") or "")
+        return self._parse_chat_classification_json(raw_content, questions, idx_to_id, valid_ids)
+
     def _classify_batch_via_chat(
         self,
         *,
@@ -372,6 +448,15 @@ class LlmQuestionTopicClassifier:
             max_tokens=2048,
         )
         raw_content = str(completion.choices[0].message.content or "")
+        return self._parse_chat_classification_json(raw_content, questions, idx_to_id, valid_ids)
+
+    def _parse_chat_classification_json(
+        self,
+        raw_content: str,
+        questions: list[ExtractedQuestion],
+        idx_to_id: dict[int, str],
+        valid_ids: set[str],
+    ) -> dict[str, str | None]:
         cleaned = _strip_json_fences(raw_content)
         resolved: dict[str, str | None] = {q.uid: None for q in questions}
         if not cleaned:

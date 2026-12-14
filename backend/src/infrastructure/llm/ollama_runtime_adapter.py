@@ -18,15 +18,15 @@ from src.domain import (
 
 GTX_1650_PRESETS: tuple[HardwarePreset, ...] = (
     HardwarePreset(
-        model_name="deepseek-r1:1.5b",
-        label="DeepSeek R1 Distill 1.5B • Q4_K_M",
+        model_name="gemma4:e2b",
+        label="Gemma 4 E2B • Q4_K_M (PT-BR)",
         role=PipelineRole.BLIND_SOLVER,
-        vram_estimate_mb=1100,
-        size_gb=1.1,
-        speed_hint="Ultra rápido (~65 tok/s na GTX 1650)",
+        vram_estimate_mb=3200,
+        size_gb=3.2,
+        speed_hint="Rápido (~40 tok/s na GTX 1650)",
         description=(
-            "100% residente nos 4 GB de VRAM (~1.1 GB) para raciocínio, "
-            "Blind Solver e geração local rápida."
+            "Suporte nativo a português brasileiro (~3.2 GB Q4_K_M) para classificação "
+            "de editais, Blind Solver e geração local fiel às bancas."
         ),
     ),
     HardwarePreset(
