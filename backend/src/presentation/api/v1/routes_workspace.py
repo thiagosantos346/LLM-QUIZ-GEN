@@ -22,6 +22,10 @@ class ClassifyNoticePayload(BaseModel):
     force: bool = False
 
 
+class MatchSyllabusTextPayload(BaseModel):
+    raw_syllabus_text: str
+
+
 class PublicNoticePayload(BaseModel):
     id: str
     title: str
@@ -137,6 +141,31 @@ def classify_notice_questions(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Erro ao classificar com LLM: {exc}") from exc
+
+
+@router.post("/api/v1/public-notices/{notice_id}/match-text")
+def match_notice_syllabus_text(
+    notice_id: str,
+    payload: MatchSyllabusTextPayload,
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    notice = container.notices_repo.get_by_id(notice_id)
+    if notice is None:
+        raise HTTPException(status_code=404, detail=f"Edital '{notice_id}' não encontrado.")
+    classifier = LlmQuestionTopicClassifier(
+        notices_repo=container.notices_repo,
+        question_repo=SqliteQuestionRepository(container.db_path),
+        role_router=container.role_router,
+    )
+    try:
+        return classifier.match_syllabus_text(
+            raw_syllabus_text=payload.raw_syllabus_text,
+            nodes=notice.get("extracted_nodes") or [],
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Erro ao mapear texto com LLM: {exc}") from exc
 
 
 @router.get("/api/v1/attempts")

@@ -59,10 +59,10 @@ def test_llm_question_topic_classifier_two_stage_subtopics_and_jurisdiction_guar
         LlmProfile(
             id="prof-1",
             name="Local Test",
-            kind="ollama",
+            kind="openai_compatible",
             base_url="http://localhost:11434/v1",
             api_key="ollama",
-            model_id="qwen2.5:7b",
+            model_id="gemma4:e2b",
             is_active=True,
         )
     )
@@ -159,7 +159,6 @@ def test_llm_question_topic_classifier_two_stage_subtopics_and_jurisdiction_guar
         question_repo=questions,
         role_router=router,
         client_factory=fake_factory,  # type: ignore[arg-type]
-        prefer_ollama_embeddings=False,
     )
 
     res = classifier.classify_notice("edital-tcego", board="FGV", batch_limit=20)

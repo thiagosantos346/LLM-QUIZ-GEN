@@ -794,35 +794,9 @@ class ExtractPairQuestionsUseCase:
         if filtered:
             _RAG_BG_EXECUTOR.submit(self._index_subset_bg, list(filtered))
 
-        # RAG syllabus labeling against selected or active PublicNotice
+        # Topic labeling is performed exclusively by LlmQuestionTopicClassifier (LLM),
+        # never by legacy BM25/lexical heuristics during PDF extraction.
         labeled_count = 0
-        target_notice = self._resolve_notice(public_notice_id)
-        if target_notice is not None and filtered:
-            topics = _flatten_notice_topics(target_notice.get("extracted_nodes", []))
-            if topics:
-                try:
-                    matches = self._rag_match.execute(topics=topics)
-                except Exception:
-                    matches = []
-                match_by_uid = {m.question_uid: m for m in matches}
-                updated_labeled: list[ExtractedQuestion] = []
-                for q in filtered:
-                    m = match_by_uid.get(q.uid)
-                    if m is not None and m.matched_topics:
-                        top_topic = m.matched_topics[0]
-                        updated_labeled.append(
-                            replace(
-                                q,
-                                edital_topic_id=top_topic.topic_id,
-                                discipline=top_topic.title,
-                                adherence_score=round(m.overall_score, 4),
-                            )
-                        )
-                        labeled_count += 1
-                    else:
-                        updated_labeled.append(q)
-                filtered = updated_labeled
-                self._questions.save_many(filtered)
 
         self._repo.save_document(replace(exam_doc, status="EXTRACTED"))
         if key_doc is not None:

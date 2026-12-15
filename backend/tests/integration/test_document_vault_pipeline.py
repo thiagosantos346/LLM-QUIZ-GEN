@@ -179,8 +179,9 @@ def test_phase1_2_3_vault_upload_llm_automatch_selective_extract_and_rag_labelin
     by_num = {q["original_number"]: q for q in ext_body["questions"]}
     assert by_num[3]["answer"] == "B"
     assert by_num[4]["answer"] == "A"
-    assert ext_body["labeled_count"] >= 1
-    assert any(q["edital_topic_id"] is not None for q in ext_body["questions"])
+    # Topic labeling is performed exclusively by LlmQuestionTopicClassifier (never BM25 heuristics)
+    assert ext_body["labeled_count"] == 0
+    assert all(q["edital_topic_id"] is None for q in ext_body["questions"])
 
 
 def test_phase1_and_2_manual_pairing_replace_and_delete_document(tmp_path: Path) -> None:

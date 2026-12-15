@@ -6,6 +6,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from src.domain.entities import (
     AnswerKeyEntry,
@@ -237,3 +238,18 @@ class ILocalLlmRuntimePort(ABC):
 
     @abstractmethod
     def get_hardware_presets(self) -> list[HardwarePreset]: ...
+
+
+class ILlmJsonGatewayPort(ABC):
+    """Unified port for structured JSON chat completions across Ollama and OpenAI LLMs."""
+
+    @abstractmethod
+    def complete_json(
+        self,
+        *,
+        profile: LlmProfile,
+        system_prompt: str,
+        user_prompt: str,
+        max_tokens: int = 1200,
+        timeout_seconds: float = 90.0,
+    ) -> dict[str, Any] | list[Any] | None: ...

@@ -3,16 +3,13 @@
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from typing import Any
 
-import httpx
-
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
-from src.domain import LlmProfile, PipelineRole
-from src.infrastructure.llm.openai_structured_generator import _strip_json_fences
+from src.domain import ILlmJsonGatewayPort, LlmProfile, PipelineRole
+from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleClientFactory
 
 _TRAILING_CONNECTOR_RE = re.compile(
@@ -163,10 +160,13 @@ class LlmSyllabusStructurerService:
         self,
         *,
         role_router: RoleBasedLlmRouter,
+        llm_gateway: ILlmJsonGatewayPort | None = None,
         client_factory: OpenAiCompatibleClientFactory | None = None,
     ) -> None:
         self._router = role_router
-        self._factory = client_factory or OpenAiCompatibleClientFactory()
+        self._gateway: ILlmJsonGatewayPort = llm_gateway or LlmJsonGateway(
+            client_factory=client_factory
+        )
 
     def _resolve_profile(self) -> LlmProfile | None:
         for role in (PipelineRole.BLIND_SOLVER, PipelineRole.GENERATION):
@@ -257,43 +257,14 @@ class LlmSyllabusStructurerService:
             f"Conteúdo programático bruto:\n{body_text[:4000]}"
         )
 
-        is_ollama = profile.kind == "ollama"
-        if is_ollama:
-            ollama_base = re.sub(r"/v1/?$", "", profile.base_url.rstrip("/"))
-            resp = httpx.post(
-                f"{ollama_base}/api/chat",
-                json={
-                    "model": profile.model_id,
-                    "think": False,
-                    "stream": False,
-                    "format": "json",
-                    "options": {"temperature": 0, "num_predict": 1400},
-                    "messages": [
-                        {"role": "system", "content": system_msg},
-                        {"role": "user", "content": user_msg},
-                    ],
-                },
-                timeout=90.0,
-            )
-            resp.raise_for_status()
-            raw_content = str(resp.json().get("message", {}).get("content", "") or "")
-        else:
-            client = self._factory.create(profile)
-            completion = client.chat.completions.create(
-                model=profile.model_id,
-                messages=[
-                    {"role": "system", "content": system_msg},
-                    {"role": "user", "content": user_msg},
-                ],
-                temperature=0.0,
-                max_tokens=1400,
-            )
-            raw_content = str(completion.choices[0].message.content or "")
-
-        cleaned = _strip_json_fences(raw_content)
-        if not cleaned:
+        parsed = self._gateway.complete_json(
+            profile=profile,
+            system_prompt=system_msg,
+            user_prompt=user_msg,
+            max_tokens=1400,
+        )
+        if parsed is None:
             return []
-        parsed = json.loads(cleaned)
         raw_list = parsed.get("subtopics") if isinstance(parsed, dict) else parsed
         if not isinstance(raw_list, list):
             return []
