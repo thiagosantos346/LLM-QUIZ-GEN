@@ -30,6 +30,12 @@ def create_knowledge_source(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Falha ao comunicar com o modelo LLM: {exc}"
+        ) from exc
     return KnowledgeSourceOut.from_domain(src)
 
 
@@ -55,6 +61,12 @@ def generate_questions(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Falha ao comunicar com o modelo LLM: {exc}"
+        ) from exc
     return [GeneratedDraftOut.from_domain(d) for d in drafts]
 
 
@@ -85,4 +97,10 @@ def approve_draft(
         question = container.promote_draft.execute(draft_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Falha ao comunicar com o modelo LLM: {exc}"
+        ) from exc
     return ExtractedQuestionOut.from_domain(question)

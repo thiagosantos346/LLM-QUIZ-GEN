@@ -150,6 +150,10 @@ def generate_dual_mode(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Falha ao gerar questão com o modelo LLM: {exc}"
+        ) from exc
     return [ReviewableQuestionOut.from_parts(it.question, it.draft) for it in items]
 
 
@@ -205,6 +209,10 @@ def patch_answer_key(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Falha ao gerar questão com o modelo LLM: {exc}"
+        ) from exc
 
     updated = container.questions.update_answer_key(uid, entry)
     assert updated is not None
