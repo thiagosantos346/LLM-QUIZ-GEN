@@ -121,10 +121,6 @@ class DualModeGenerateQuestionsUseCase:
                 topic_label = resolved_topic_id
                 resolved_discipline = resolved_topic_id
 
-            rag_chunks = self._retrieve_knowledge_chunks(topic_label)
-            if rag_chunks:
-                chunks.extend(rag_chunks)
-
             if use_web_research and self._web_research is not None:
                 official_sources = self._web_research.research_topic(
                     topic=topic_label,
@@ -133,6 +129,15 @@ class DualModeGenerateQuestionsUseCase:
                 )
                 for src in official_sources:
                     chunks.append(src.to_chunk())
+
+            # Append clean local theoretical RAG chunks (skip raw exam-cover dumps)
+            rag_chunks = [
+                c
+                for c in self._retrieve_knowledge_chunks(topic_label)
+                if "pcimarkpci" not in c.lower() and "www.pciconcursos" not in c.lower()
+            ]
+            if rag_chunks:
+                chunks.extend(rag_chunks)
 
             if not chunks:
                 chunks = [

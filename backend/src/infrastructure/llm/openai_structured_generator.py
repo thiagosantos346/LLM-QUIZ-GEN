@@ -158,6 +158,99 @@ class FakeDeterministicGeneratorAdapter(IStructuredLlmPort):
         )
 
 
+def _clean_letter(value: Any, valid_letters: tuple[str, ...]) -> str:
+    raw = str(value or "").strip().upper()
+    m = re.search(r"[A-E]", raw)
+    if m and m.group(0) in valid_letters:
+        return m.group(0)
+    return valid_letters[0]
+
+
+def _normalize_llm_question_item(
+    raw_item: dict[str, Any],
+    *,
+    board: str,
+    bloom_level: str,
+    topic: str,
+    alternative_count: int,
+    source_chunks: list[str],
+) -> GeneratedQuestionDraft | None:
+    """Normalizes minor LLM JSON structural slips (e.g. fields nested inside `alternatives`)."""
+    item = dict(raw_item)
+    raw_alts = item.get("alternatives")
+    if not isinstance(raw_alts, dict):
+        return None
+
+    # Hoist misplaced top-level keys if the model forgot to close `alternatives` before them
+    for misplaced_key in ("correct_option", "evidence_quote", "distractor_diagnostics", "answer"):
+        if misplaced_key not in item and misplaced_key in raw_alts:
+            item[misplaced_key] = raw_alts[misplaced_key]
+
+    valid_letters = _LETTERS[:alternative_count]
+    clean_alts: dict[str, str] = {}
+    for k, v in raw_alts.items():
+        key_clean = re.sub(r"[^A-E]", "", str(k).strip().upper())
+        if len(key_clean) == 1 and key_clean in valid_letters and isinstance(v, (str, int, float)):
+            val = normalize_math_to_latex(str(v).strip())
+            if val:
+                clean_alts[key_clean] = val
+
+    if len(clean_alts) < 2:
+        return None
+
+    stem = normalize_math_to_latex(str(item.get("stem") or item.get("statement") or "").strip())
+    if len(stem) < 15:
+        return None
+
+    correct_opt = _clean_letter(
+        item.get("correct_option") or item.get("answer"),
+        tuple(sorted(clean_alts.keys())),
+    )
+    evidence = normalize_math_to_latex(str(item.get("evidence_quote") or "").strip())
+
+    raw_diags = item.get("distractor_diagnostics")
+    diags: list[DistractorDiagnostic] = []
+    if isinstance(raw_diags, list):
+        for d in raw_diags:
+            if not isinstance(d, dict):
+                continue
+            let = _clean_letter(d.get("letter"), valid_letters)
+            if let == correct_opt:
+                continue
+            diags.append(
+                DistractorDiagnostic(
+                    letter=let,
+                    trap_type=str(d.get("trap_type") or "distrator").strip(),
+                    explanation=normalize_math_to_latex(str(d.get("explanation") or "").strip()),
+                )
+            )
+    elif isinstance(raw_diags, dict):
+        for k, v in raw_diags.items():
+            let = _clean_letter(k, valid_letters)
+            if let == correct_opt:
+                continue
+            diags.append(
+                DistractorDiagnostic(
+                    letter=let,
+                    trap_type="distrator",
+                    explanation=normalize_math_to_latex(str(v).strip()),
+                )
+            )
+
+    return GeneratedQuestionDraft(
+        id=f"draft-{uuid.uuid4().hex[:8]}",
+        board=board,
+        bloom_level=bloom_level,
+        topic=topic,
+        stem=LatexText(stem),
+        alternatives=AlternativeMap.from_mapping(clean_alts),
+        correct_option=correct_opt,
+        evidence_quote=evidence,
+        distractor_diagnostics=tuple(diags),
+        source_chunks=tuple(source_chunks),
+    )
+
+
 class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
     """Calls OpenAI-compatible chat completions with JSON retry, falling back offline if no key."""
 
@@ -203,19 +296,21 @@ class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
             )
         assert profile is not None
         client = self._factory.create(profile)
-        chunks_text = "\n\n".join(source_chunks)
+        chunks_text = "\n\n".join(c[:900] for c in source_chunks[:3])
         user_prompt = (
-            f"Fontes Teóricas / Diretriz:\n{chunks_text}\n\n"
+            f"Fontes Oficiais / Base Factual:\n{chunks_text}\n\n"
             "Regras obrigatórias de saída:\n"
             "1. Retorne APENAS JSON válido (sem texto antes ou depois do JSON).\n"
-            "2. Enunciado organizado e rigoroso (contextualização + premissas ou caso prático).\n"
-            "3. Símbolos matemáticos/lógicos SEMPRE em KaTeX (`$...$` inline ou `$$...$$`).\n"
+            f"2. Feche o objeto `alternatives` com `}}` ANTES de `correct_option`!\n"
+            "3. Símbolos matemáticos/lógicos em KaTeX (`$...$` inline ou `$$...$$`).\n"
             "4. Preencha `distractor_diagnostics` para TODAS as alternativas incorretas.\n"
-            'Formato JSON:\n{"questions": [{"stem": str, "alternatives": {"A": str, "B": str}, '
-            '"correct_option": "A", "evidence_quote": "Resolução passo a passo e fundamento...", '
-            '"distractor_diagnostics": [{"letter": "B", "trap_type": "inversao_conceitual", '
+            'Formato JSON exato:\n{"questions": [{"stem": "...", '
+            '"alternatives": {"A": "...", "B": "...", "C": "...", "D": "...", "E": "..."}, '
+            '"correct_option": "A", "evidence_quote": "Fundamento técnico...", '
+            '"distractor_diagnostics": [{"letter": "B", "trap_type": "meia_verdade", '
             '"explanation": "Por que B está incorreta..."}]}]}'
         )
+        last_error: str | None = None
         for _attempt in range(2):
             if profile.kind == "ollama" and (
                 "gemma4" in profile.model_id.lower() or "gemma-4" in profile.model_id.lower()
@@ -228,7 +323,7 @@ class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
                         "think": False,
                         "stream": False,
                         "format": "json",
-                        "options": {"temperature": 0.25, "num_predict": 2048},
+                        "options": {"temperature": 0.25, "num_predict": 1800},
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_prompt},
@@ -249,47 +344,42 @@ class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
                 )
                 raw = resp.choices[0].message.content or ""
             try:
-                parsed: dict[str, Any] = json.loads(_strip_json_fences(raw))
-                items = parsed["questions"]
-                return [
-                    GeneratedQuestionDraft(
-                        id=f"draft-{uuid.uuid4().hex[:8]}",
-                        board=board,
-                        bloom_level=bloom_level,
-                        topic=topic,
-                        stem=LatexText(normalize_math_to_latex(str(item["stem"]))),
-                        alternatives=AlternativeMap.from_mapping(
-                            {
-                                str(k).upper(): normalize_math_to_latex(str(v))
-                                for k, v in dict(item["alternatives"]).items()
-                            }
-                        ),
-                        correct_option=str(item["correct_option"]).upper(),
-                        evidence_quote=normalize_math_to_latex(str(item["evidence_quote"])),
-                        distractor_diagnostics=tuple(
-                            DistractorDiagnostic(
-                                letter=str(d["letter"]).upper(),
-                                trap_type=str(d["trap_type"]),
-                                explanation=normalize_math_to_latex(str(d["explanation"])),
-                            )
-                            for d in item.get("distractor_diagnostics", [])
-                        ),
-                        source_chunks=tuple(source_chunks),
+                parsed: Any = json.loads(_strip_json_fences(raw))
+                raw_items = (
+                    parsed["questions"]
+                    if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list)
+                    else (
+                        parsed
+                        if isinstance(parsed, list)
+                        else ([parsed] if isinstance(parsed, dict) else [])
                     )
-                    for item in items
+                )
+                drafts = [
+                    d
+                    for item in raw_items
+                    if isinstance(item, dict)
+                    and (
+                        d := _normalize_llm_question_item(
+                            item,
+                            board=board,
+                            bloom_level=bloom_level,
+                            topic=topic,
+                            alternative_count=alternative_count,
+                            source_chunks=source_chunks,
+                        )
+                    )
+                    is not None
                 ]
-            except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+                if drafts:
+                    return drafts[:quantity]
+                last_error = "O modelo retornou JSON sem questões válidas."
+            except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                last_error = str(exc)
                 continue
-        return self._fallback.generate_questions(
-            board=board,
-            topic=topic,
-            bloom_level=bloom_level,
-            quantity=quantity,
-            alternative_count=alternative_count,
-            system_prompt=system_prompt,
-            source_chunks=source_chunks,
-            style_few_shots=style_few_shots,
-            profile=profile,
+        raise RuntimeError(
+            f"O modelo LLM ({profile.model_id}) não retornou questões em JSON válido após "
+            f"2 tentativas ({last_error or 'formato inválido'}). Tente novamente ou verifique o "
+            "modelo ativo."
         )
 
     def rebalance_alternatives(
