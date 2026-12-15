@@ -9,6 +9,7 @@ import type { ReviewableQuestionDto } from "@/infrastructure";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { OperationProgressBar } from "../shared/OperationProgressBar";
+import { SyllabusTopicPicker } from "../shared/SyllabusTopicPicker";
 import { ReviewDeskPanel } from "./ReviewDeskPanel";
 
 const BOARDS: readonly BoardId[] = ["FCC", "FGV", "CEBRASPE", "VERBENA", "ENEM"];
@@ -243,8 +244,8 @@ export function GeneratorTab({
         {mode === "EDITAL_TOPIC" ? (
           <div className="space-y-3">
             {notices.length > 0 && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1 text-xs font-medium text-slate-600">
+              <div className="space-y-3">
+                <label className="block space-y-1 text-xs font-medium text-slate-600">
                   Edital de Referência
                   <select
                     aria-label="Edital de Referência"
@@ -262,21 +263,11 @@ export function GeneratorTab({
                     ))}
                   </select>
                 </label>
-                <label className="space-y-1 text-xs font-medium text-slate-600">
-                  Tópico do Edital
-                  <select
-                    aria-label="Tópico do Edital"
-                    className={field}
-                    value={topicId || noticeTopics[0]?.id || ""}
-                    onChange={(e) => setTopicId(e.target.value)}
-                  >
-                    {noticeTopics.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <SyllabusTopicPicker
+                  nodes={activeNotice?.extractedNodes ?? []}
+                  selectedId={topicId || noticeTopics[0]?.id || ""}
+                  onChange={setTopicId}
+                />
               </div>
             )}
             <div>
