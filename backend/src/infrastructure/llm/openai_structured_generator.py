@@ -297,90 +297,122 @@ class OpenAiCompatibleStructuredGenerator(IStructuredLlmPort):
         assert profile is not None
         client = self._factory.create(profile)
         chunks_text = "\n\n".join(c[:900] for c in source_chunks[:3])
-        user_prompt = (
-            f"Fontes Oficiais / Base Factual:\n{chunks_text}\n\n"
-            "Regras obrigatórias de saída:\n"
-            "1. Retorne APENAS JSON válido (sem texto antes ou depois do JSON).\n"
-            f"2. Feche o objeto `alternatives` com `}}` ANTES de `correct_option`!\n"
-            "3. Símbolos matemáticos/lógicos em KaTeX (`$...$` inline ou `$$...$$`).\n"
-            "4. Preencha `distractor_diagnostics` para TODAS as alternativas incorretas.\n"
-            'Formato JSON exato:\n{"questions": [{"stem": "...", '
-            '"alternatives": {"A": "...", "B": "...", "C": "...", "D": "...", "E": "..."}, '
-            '"correct_option": "A", "evidence_quote": "Fundamento técnico...", '
-            '"distractor_diagnostics": [{"letter": "B", "trap_type": "meia_verdade", '
-            '"explanation": "Por que B está incorreta..."}]}]}'
-        )
+        batch_size = 2 if profile.kind == "ollama" else 4
+
+        collected: list[GeneratedQuestionDraft] = []
         last_error: str | None = None
-        for _attempt in range(2):
-            if profile.kind == "ollama" and (
-                "gemma4" in profile.model_id.lower() or "gemma-4" in profile.model_id.lower()
-            ):
-                ollama_base = re.sub(r"/v1/?$", "", profile.base_url.rstrip("/"))
-                http_resp = httpx.post(
-                    f"{ollama_base}/api/chat",
-                    json={
-                        "model": profile.model_id,
-                        "think": False,
-                        "stream": False,
-                        "format": "json",
-                        "options": {"temperature": 0.25, "num_predict": 1800},
-                        "messages": [
+        remaining = max(1, quantity)
+        max_batches = (quantity + batch_size - 1) // batch_size + 1
+        batches_run = 0
+
+        while remaining > 0 and batches_run < max_batches:
+            batches_run += 1
+            batch_qty = min(remaining, batch_size)
+            avoid_block = ""
+            if collected:
+                prev_stems = "\n".join(
+                    f"- {d.stem.raw[:140]}" for d in collected[-8:]
+                )
+                avoid_block = (
+                    "\n\nQUESTÕES JÁ GERADAS (NÃO repita o mesmo cenário ou pergunta — "
+                    f"explore outro ângulo do tema):\n{prev_stems}\n"
+                )
+            user_prompt = (
+                f"Fontes Oficiais / Base Factual:\n{chunks_text}{avoid_block}\n\n"
+                f"Gere EXATAMENTE {batch_qty} questão(ões) inédita(s) neste lote.\n"
+                "Regras obrigatórias de saída:\n"
+                "1. Retorne APENAS JSON válido (sem texto antes ou depois do JSON).\n"
+                f"2. Feche o objeto `alternatives` com `}}` ANTES de `correct_option`!\n"
+                "3. Símbolos matemáticos/lógicos em KaTeX (`$...$` inline ou `$$...$$`).\n"
+                "4. Preencha `distractor_diagnostics` para TODAS as alternativas incorretas.\n"
+                'Formato JSON exato:\n{"questions": [{"stem": "...", '
+                '"alternatives": {"A": "...", "B": "...", "C": "...", "D": "...", "E": "..."}, '
+                '"correct_option": "A", "evidence_quote": "Fundamento técnico...", '
+                '"distractor_diagnostics": [{"letter": "B", "trap_type": "meia_verdade", '
+                '"explanation": "Por que B está incorreta..."}]}]}'
+            )
+
+            batch_drafts: list[GeneratedQuestionDraft] = []
+            for _attempt in range(2):
+                if profile.kind == "ollama" and (
+                    "gemma4" in profile.model_id.lower() or "gemma-4" in profile.model_id.lower()
+                ):
+                    ollama_base = re.sub(r"/v1/?$", "", profile.base_url.rstrip("/"))
+                    http_resp = httpx.post(
+                        f"{ollama_base}/api/chat",
+                        json={
+                            "model": profile.model_id,
+                            "think": False,
+                            "stream": False,
+                            "format": "json",
+                            "options": {"temperature": 0.3, "num_predict": 2400},
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": user_prompt},
+                            ],
+                        },
+                        timeout=120.0,
+                    )
+                    http_resp.raise_for_status()
+                    raw = str(http_resp.json().get("message", {}).get("content", "") or "")
+                else:
+                    resp = client.chat.completions.create(
+                        model=profile.model_id,
+                        messages=[
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_prompt},
                         ],
-                    },
-                    timeout=120.0,
-                )
-                http_resp.raise_for_status()
-                raw = str(http_resp.json().get("message", {}).get("content", "") or "")
-            else:
-                resp = client.chat.completions.create(
-                    model=profile.model_id,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    temperature=0.25,
-                )
-                raw = resp.choices[0].message.content or ""
-            try:
-                parsed: Any = json.loads(_strip_json_fences(raw))
-                raw_items = (
-                    parsed["questions"]
-                    if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list)
-                    else (
-                        parsed
-                        if isinstance(parsed, list)
-                        else ([parsed] if isinstance(parsed, dict) else [])
+                        temperature=0.3,
                     )
-                )
-                drafts = [
-                    d
-                    for item in raw_items
-                    if isinstance(item, dict)
-                    and (
-                        d := _normalize_llm_question_item(
-                            item,
-                            board=board,
-                            bloom_level=bloom_level,
-                            topic=topic,
-                            alternative_count=alternative_count,
-                            source_chunks=source_chunks,
+                    raw = resp.choices[0].message.content or ""
+                try:
+                    parsed: Any = json.loads(_strip_json_fences(raw))
+                    raw_items = (
+                        parsed["questions"]
+                        if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list)
+                        else (
+                            parsed
+                            if isinstance(parsed, list)
+                            else ([parsed] if isinstance(parsed, dict) else [])
                         )
                     )
-                    is not None
-                ]
-                if drafts:
-                    return drafts[:quantity]
-                last_error = "O modelo retornou JSON sem questões válidas."
-            except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
-                last_error = str(exc)
-                continue
-        raise RuntimeError(
-            f"O modelo LLM ({profile.model_id}) não retornou questões em JSON válido após "
-            f"2 tentativas ({last_error or 'formato inválido'}). Tente novamente ou verifique o "
-            "modelo ativo."
-        )
+                    batch_drafts = [
+                        d
+                        for item in raw_items
+                        if isinstance(item, dict)
+                        and (
+                            d := _normalize_llm_question_item(
+                                item,
+                                board=board,
+                                bloom_level=bloom_level,
+                                topic=topic,
+                                alternative_count=alternative_count,
+                                source_chunks=source_chunks,
+                            )
+                        )
+                        is not None
+                    ]
+                    if batch_drafts:
+                        break
+                    last_error = "O modelo retornou JSON sem questões válidas."
+                except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                    last_error = str(exc)
+                    continue
+
+            if not batch_drafts:
+                if collected:
+                    break
+                raise RuntimeError(
+                    f"O modelo LLM ({profile.model_id}) não retornou questões em JSON válido após "
+                    f"2 tentativas ({last_error or 'formato inválido'}). Tente novamente ou "
+                    "verifique o modelo ativo."
+                )
+
+            take = batch_drafts[:remaining]
+            collected.extend(take)
+            remaining -= len(take)
+
+        return collected[:quantity]
 
     def rebalance_alternatives(
         self,
