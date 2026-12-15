@@ -30,6 +30,10 @@ _DATA_ATTR_RE = re.compile(
     r'data-code="([^"]+)"\s+data-arquivo="([^"]+)"',
     re.IGNORECASE,
 )
+_DATA_ARQUIVO_RE = re.compile(
+    r'data-arquivo="([^"]+\.pdf)"',
+    re.IGNORECASE,
+)
 _DIRECT_PDF_HREF_RE = re.compile(
     r'href="([^"]+\.pdf(?:\?[^"]*)?)"',
     re.IGNORECASE,
@@ -37,6 +41,7 @@ _DIRECT_PDF_HREF_RE = re.compile(
 _ANTIBOT_MARKERS = (
     "cf-turnstile",
     "challenges.cloudflare.com",
+    "provascaptchaok",
     "just a moment",
     "verifique que você é humano",
     "g-recaptcha",
@@ -65,8 +70,17 @@ def _safe_pdf_filename(slug: str, raw_name: str) -> str:
 
 
 def _looks_like_antibot(text: str) -> bool:
-    low = text[:8000].lower()
+    low = text.lower()
     return any(marker in low for marker in _ANTIBOT_MARKERS)
+
+
+def _extract_listed_filenames(html: str) -> list[str]:
+    names: list[str] = []
+    for match in _DATA_ARQUIVO_RE.finditer(html):
+        fname = match.group(1).strip()
+        if fname and fname not in names and "discursiva" not in fname.lower():
+            names.append(fname)
+    return names
 
 
 class PciConcursosMcpClient(IExamDiscoveryMcpPort):
@@ -132,12 +146,20 @@ class PciConcursosMcpClient(IExamDiscoveryMcpPort):
             ) as client:
                 page_resp = client.get(exam.page_url)
                 if page_resp.status_code in (403, 429, 503) or _looks_like_antibot(page_resp.text):
+                    listed = _extract_listed_filenames(page_resp.text)
+                    files_hint = (
+                        f" Arquivos disponíveis na página: {', '.join(listed)}."
+                        if listed
+                        else ""
+                    )
                     return ExamDownloadResult(
                         files=(),
                         blocked_by_antibot=True,
                         detail=(
-                            "A página da PCI Concursos solicitou verificação humana (Turnstile). "
-                            "Abra o link no navegador, baixe os PDFs e envie-os ao Cofre."
+                            "O site da PCI Concursos exige verificação humana (Cloudflare "
+                            "Turnstile) antes de liberar o download dos PDFs."
+                            f"{files_hint} Clique em 'Abrir na PCI', baixe os arquivos no "
+                            "navegador e envie-os ao Cofre."
                         ),
                     )
                 page_resp.raise_for_status()

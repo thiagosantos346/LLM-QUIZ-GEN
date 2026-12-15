@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { PublicNotice } from "@/domain";
+import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { OperationProgressBar } from "../shared/OperationProgressBar";
 
@@ -68,6 +69,7 @@ export function ExamDiscoveryPanel({
   onImported,
   onNotify,
 }: ExamDiscoveryPanelProps) {
+  const { vault } = useServices();
   const [noticeId, setNoticeId] = useState<string>(notices[0]?.id ?? "");
   const [mode, setMode] = useState<DiscoveryMode>("fill_gaps");
   const [selectedBoards, setSelectedBoards] = useState<readonly string[]>(["FGV", "FCC"]);
@@ -271,6 +273,32 @@ export function ExamDiscoveryPanel({
       setImportStatusBySlug((prev) => ({
         ...prev,
         [exam.slug]: { status: "error", detail: msg, page_url: exam.page_url },
+      }));
+      onNotify?.("error", msg);
+    } finally {
+      setImportingSlug(null);
+    }
+  };
+
+  const handleManualUploadForExam = async (slug: string, fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setImportingSlug(slug);
+    try {
+      const uploaded = await vault.uploadDocuments(Array.from(fileList));
+      setImportStatusBySlug((prev) => ({
+        ...prev,
+        [slug]: {
+          status: "imported",
+          detail: `${uploaded.length} PDF(s) enviado(s) ao Cofre com sucesso.`,
+        },
+      }));
+      onNotify?.("success", `${uploaded.length} PDF(s) enviado(s) ao Cofre.`);
+      await onImported();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Falha ao enviar PDFs para o Cofre.";
+      setImportStatusBySlug((prev) => ({
+        ...prev,
+        [slug]: { status: "error", detail: msg },
       }));
       onNotify?.("error", msg);
     } finally {
@@ -609,16 +637,33 @@ export function ExamDiscoveryPanel({
                               : "bg-red-50 text-red-800 ring-red-200"
                         }`}
                       >
-                        <span>{fb.detail}</span>
-                        {fb.status === "antibot_blocked" && fb.page_url && (
-                          <a
-                            href={fb.page_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="shrink-0 font-semibold underline"
-                          >
-                            Abrir página para baixar manualmente →
-                          </a>
+                        <span className="min-w-0 flex-1">{fb.detail}</span>
+                        {fb.status === "antibot_blocked" && (
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            {fb.page_url && (
+                              <a
+                                href={fb.page_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-950 hover:bg-amber-200"
+                              >
+                                1. Abrir na PCI →
+                              </a>
+                            )}
+                            <label className="cursor-pointer rounded-full bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-700">
+                              2. Enviar PDFs baixados
+                              <input
+                                type="file"
+                                multiple
+                                accept="application/pdf,.pdf"
+                                className="sr-only"
+                                onChange={(e) => {
+                                  void handleManualUploadForExam(exam.slug, e.target.files);
+                                  e.currentTarget.value = "";
+                                }}
+                              />
+                            </label>
+                          </div>
                         )}
                       </div>
                     )}
