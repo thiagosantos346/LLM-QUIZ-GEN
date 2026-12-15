@@ -308,6 +308,18 @@ function Runner({
   const [remaining, setRemaining] = useState(session.remainingSeconds());
   const [paused, setPaused] = useState(session.isPaused);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [strategyOpen, setStrategyOpen] = useState(false);
+  const [boardStrategies, setBoardStrategies] = useState<
+    Record<
+      string,
+      {
+        readonly display_name: string;
+        readonly writing_persona: string;
+        readonly trap_patterns: readonly string[];
+        readonly student_counter_strategy: readonly string[];
+      }
+    >
+  >({});
 
   useEffect(() => {
     if (result || paused) return;
@@ -322,6 +334,42 @@ function Runner({
     }, 1000);
     return () => clearInterval(id);
   }, [session, result, paused, onFinished]);
+
+  const currentQuestion = session.questions[index];
+  const currentBoard = (currentQuestion?.board || "FGV").trim().toUpperCase();
+  const activeStrategy = boardStrategies[currentBoard];
+
+  useEffect(() => {
+    if (result || !strategyOpen || boardStrategies[currentBoard]) return;
+    let cancelled = false;
+    void fetch("/api/v1/board-dna/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ board: currentBoard, use_llm: false }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setBoardStrategies((prev) => ({
+            ...prev,
+            [currentBoard]: {
+              display_name: String(data.display_name ?? currentBoard),
+              writing_persona: String(data.writing_persona ?? ""),
+              trap_patterns: Array.isArray(data.trap_patterns) ? data.trap_patterns : [],
+              student_counter_strategy: Array.isArray(data.student_counter_strategy)
+                ? data.student_counter_strategy
+                : [],
+            },
+          }));
+        }
+      })
+      .catch(() => {
+        /* ignore offline */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [result, strategyOpen, currentBoard, boardStrategies]);
 
   const rerender = () => setTick((t) => t + 1);
 
@@ -338,7 +386,7 @@ function Runner({
     );
   }
 
-  const q = session.questions[index]!;
+  const q = currentQuestion!;
   const chosen = session.answerOf(q.id);
   const struck = session.struckOf(q.id);
   const confirmed = session.isConfirmed(q.id);
@@ -470,7 +518,45 @@ function Runner({
               {q.discipline}
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => setStrategyOpen((v) => !v)}
+            aria-expanded={strategyOpen}
+            className={`ml-auto inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ring-1 ${
+              strategyOpen
+                ? "bg-emerald-600 text-white ring-emerald-600"
+                : "bg-emerald-50 text-emerald-800 ring-emerald-200 hover:bg-emerald-100"
+            }`}
+          >
+            <MaterialIcon name="psychology" className="text-sm" />
+            Estratégia {currentBoard}
+          </button>
         </div>
+        {strategyOpen && (
+          <div
+            role="note"
+            aria-label={`Estratégia da banca ${currentBoard}`}
+            className="space-y-2 rounded-2xl bg-emerald-50/70 p-3.5 text-xs text-emerald-950 ring-1 ring-emerald-200"
+          >
+            {activeStrategy ? (
+              <>
+                <p className="font-bold">
+                  Como a {activeStrategy.display_name} cobra & como responder:
+                </p>
+                <p className="text-emerald-900">{activeStrategy.writing_persona}</p>
+                {activeStrategy.student_counter_strategy.length > 0 && (
+                  <ul className="list-disc space-y-0.5 pl-4 text-emerald-900">
+                    {activeStrategy.student_counter_strategy.map((tip) => (
+                      <li key={tip}>{tip}</li>
+                    ))}
+                  </ul>
+                )}
+              </>
+            ) : (
+              <p className="text-emerald-800">Carregando estratégia da banca {currentBoard}…</p>
+            )}
+          </div>
+        )}
         {q.associatedText && (
           <div className="rounded-2xl bg-slate-50 p-3 text-sm">
             <RichContent text={q.associatedText} />

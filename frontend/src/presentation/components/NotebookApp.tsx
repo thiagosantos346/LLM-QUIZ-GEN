@@ -22,17 +22,19 @@ import { ClearBankDialog } from "./sources/ClearBankDialog";
 import { ManualPairingDialog } from "./sources/ManualPairingDialog";
 import { SourcesPanel, type SourceFilters, type UploadedSource } from "./sources/SourcesPanel";
 import { AnalyticsTab } from "./workspace/AnalyticsTab";
+import { BoardDnaTab } from "./workspace/BoardDnaTab";
 import { DocumentVaultTab } from "./workspace/DocumentVaultTab";
 import { ExamTab } from "./workspace/ExamTab";
 import { GeneratorTab } from "./workspace/GeneratorTab";
 import { QuestionExplorer } from "./workspace/QuestionExplorer";
 
-type TabId = "exam" | "vault" | "explorer" | "generator" | "analytics";
+type TabId = "exam" | "vault" | "explorer" | "generator" | "board_dna" | "analytics";
 const TABS: ReadonlyArray<{ id: TabId; label: string; icon: string }> = [
   { id: "exam", label: "Simulado", icon: "quiz" },
   { id: "vault", label: "Cofre de PDFs", icon: "folder_managed" },
   { id: "explorer", label: "Explorador de Banco", icon: "travel_explore" },
   { id: "generator", label: "Gerador & Emulador de Banca", icon: "auto_awesome" },
+  { id: "board_dna", label: "Engenharia de Bancas", icon: "psychology" },
   { id: "analytics", label: "Estatísticas", icon: "analytics" },
 ];
 
@@ -422,6 +424,7 @@ function Notebook({ title }: { title: string }) {
                 onBankChanged={refreshBank}
               />
             )}
+            {tab === "board_dna" && <BoardDnaTab />}
             {tab === "analytics" && (
               <AnalyticsTab notices={notices.data ?? []} revision={analyticsRevision} />
             )}

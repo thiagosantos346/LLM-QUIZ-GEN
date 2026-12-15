@@ -70,6 +70,7 @@ export interface DualGenerateRequestDto {
   readonly banca?: string;
   readonly count?: number;
   readonly bloom_level?: string;
+  readonly methodologies?: readonly string[];
 }
 
 export interface ReviewableQuestionDto {

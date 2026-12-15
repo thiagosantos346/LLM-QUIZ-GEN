@@ -66,6 +66,25 @@ export function GeneratorTab({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<readonly ExamQuestion[]>([]);
   const [pendingItems, setPendingItems] = useState<readonly ReviewableQuestionDto[]>([]);
+  const [methodologies, setMethodologies] = useState<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly name: string;
+      readonly reference: string;
+      readonly summary: string;
+      readonly default_enabled: boolean;
+    }>
+  >([]);
+  const [selectedMethods, setSelectedMethods] = useState<readonly string[]>([
+    "correct_first_derivation",
+    "tri_high_discrimination",
+  ]);
+  const [styleCoverage, setStyleCoverage] = useState<{
+    readonly theme_match_count: number;
+    readonly total_board_questions: number;
+    readonly has_sufficient_samples: boolean;
+    readonly warning: string | null;
+  } | null>(null);
   const strategy = styles.get(board);
 
   const activeNotice = useMemo(
@@ -82,10 +101,66 @@ export function GeneratorTab({
     void vault.listPendingReview().then((items) => {
       if (!cancelled) setPendingItems(items);
     });
+    void fetch("/api/v1/board-dna/methodologies")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        if (!cancelled && Array.isArray(list) && list.length > 0) {
+          setMethodologies(list);
+          const defaults = list
+            .filter((m: { default_enabled?: boolean }) => m.default_enabled)
+            .map((m: { id: string }) => m.id);
+          if (defaults.length > 0) setSelectedMethods(defaults);
+        }
+      })
+      .catch(() => {
+        /* offline fallback */
+      });
     return () => {
       cancelled = true;
     };
   }, [vault]);
+
+  const activeTopicTitle = useMemo(() => {
+    if (mode === "CUSTOM_PROMPT") return customPrompt.trim().slice(0, 80);
+    const chosenId = topicId || selectedTopicIds[0] || noticeTopics[0]?.id;
+    return noticeTopics.find((t) => t.id === chosenId)?.title ?? topicTitles[0] ?? "";
+  }, [mode, customPrompt, topicId, selectedTopicIds, noticeTopics, topicTitles]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/v1/board-dna/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        board,
+        topic: activeTopicTitle || null,
+        use_llm: false,
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setStyleCoverage({
+            theme_match_count: Number(data.theme_match_count ?? 0),
+            total_board_questions: Number(data.total_board_questions ?? 0),
+            has_sufficient_samples: Boolean(data.has_sufficient_samples),
+            warning: typeof data.warning === "string" ? data.warning : null,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setStyleCoverage(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [board, activeTopicTitle]);
+
+  const toggleMethodology = (id: string) => {
+    setSelectedMethods((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
 
   const run = async () => {
     setBusy(true);
@@ -106,6 +181,7 @@ export function GeneratorTab({
           banca: board,
           count: Math.min(quantity, 10),
           bloom_level: bloom,
+          methodologies: selectedMethods,
         });
         setPendingItems((prev) => [...generated, ...prev]);
       } else {
@@ -118,6 +194,7 @@ export function GeneratorTab({
             banca: board,
             count: Math.min(quantity, 10),
             bloom_level: bloom,
+            methodologies: selectedMethods,
           });
           setPendingItems((prev) => [...generated, ...prev]);
         }
@@ -304,6 +381,71 @@ export function GeneratorTab({
               className={field}
             />
           </label>
+        )}
+
+        {styleCoverage && (
+          <div
+            role="status"
+            className={`flex items-start gap-2 rounded-2xl p-3 text-xs ring-1 ${
+              styleCoverage.warning
+                ? "bg-amber-50 text-amber-900 ring-amber-200"
+                : "bg-emerald-50 text-emerald-900 ring-emerald-200"
+            }`}
+          >
+            <MaterialIcon
+              name={styleCoverage.warning ? "warning" : "verified"}
+              className={`mt-0.5 shrink-0 text-base ${
+                styleCoverage.warning ? "text-amber-600" : "text-emerald-600"
+              }`}
+            />
+            <span>
+              {styleCoverage.warning
+                ? styleCoverage.warning
+                : `Escritor Gêmeo ativo: ${styleCoverage.theme_match_count} questão(ões) reais da banca ${board} encontradas no banco para calibrar o estilo deste tema.`}
+            </span>
+          </div>
+        )}
+
+        {methodologies.length > 0 && (
+          <div className="space-y-2 rounded-2xl bg-slate-50 p-3.5 text-xs ring-1 ring-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold text-slate-800">
+                Métodos de Elaboração de Questões (opcional — selecione os desejados)
+              </p>
+              <span className="text-[11px] text-slate-500">
+                {selectedMethods.length} selecionado(s)
+              </span>
+            </div>
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              {methodologies.map((m) => {
+                const checked = selectedMethods.includes(m.id);
+                return (
+                  <label
+                    key={m.id}
+                    title={m.summary}
+                    className={`flex cursor-pointer items-start gap-2 rounded-xl px-2.5 py-2 transition ring-1 ${
+                      checked
+                        ? "bg-indigo-50 text-indigo-950 ring-indigo-300"
+                        : "bg-white text-slate-600 ring-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleMethodology(m.id)}
+                      className="mt-0.5 shrink-0 accent-indigo-600"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <strong className="block text-[11px] font-semibold">{m.name}</strong>
+                      <span className="block text-[10px] leading-snug opacity-80">
+                        {m.reference}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
         )}
 
         <div className="rounded-2xl bg-slate-50 p-3 text-xs text-slate-600">
