@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.application.services.batch_job_manager import BatchJobManager
+from src.application.services.exam_discovery_service import ExamDiscoveryService
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
 from src.application.use_cases.clear_question_bank_use_case import ClearQuestionBankUseCase
@@ -48,6 +49,7 @@ from src.application.use_cases.rag_use_cases import (
 from src.domain import (
     IDocumentPairingLlmPort,
     IEmbeddingGatewayPort,
+    IExamDiscoveryMcpPort,
     ILocalLlmRuntimePort,
     LlmProfile,
     PipelineRole,
@@ -56,6 +58,7 @@ from src.infrastructure.llm.document_pairing_llm import OpenAiCompatibleDocument
 from src.infrastructure.llm.ollama_runtime_adapter import OllamaRuntimeAdapter
 from src.infrastructure.llm.openai_structured_generator import OpenAiCompatibleStructuredGenerator
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleVisionEnricher
+from src.infrastructure.mcp.pci_concursos_mcp_client import PciConcursosMcpClient
 from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
 from src.infrastructure.parsers.pdf_parser import DoclingPdfParserAdapter
 from src.infrastructure.parsers.web_parser import BeautifulSoupWebParser
@@ -113,6 +116,7 @@ class ServiceContainer:
     dual_generate: DualModeGenerateQuestionsUseCase
     review_question: ReviewQuestionUseCase
     knowledge_repo: SqliteKnowledgeRepository
+    exam_discovery: ExamDiscoveryService
 
 
 def _resolve_embedder() -> IEmbeddingGatewayPort:
@@ -138,6 +142,7 @@ def build_container(
     local_runtime: ILocalLlmRuntimePort | None = None,
     documents_dir: Path | None = None,
     pairing_llm: IDocumentPairingLlmPort | None = None,
+    exam_discovery_mcp: IExamDiscoveryMcpPort | None = None,
 ) -> ServiceContainer:
     root = Path(__file__).resolve().parents[2]
     resolved_db = db_path or Path(os.getenv("EXAM_ENGINE_DB", root / "storage" / "exam_engine.db"))
@@ -251,7 +256,7 @@ def build_container(
         attempts_repo=attempts_repo,
         inspect_local_llm=InspectLocalRuntimeUseCase(runtime_port),
         role_router=role_router,
-        upload_documents=UploadDocumentsUseCase(docs_repo, resolved_documents),
+        upload_documents=(upload_docs_uc := UploadDocumentsUseCase(docs_repo, resolved_documents)),
         list_documents=ListDocumentsUseCase(docs_repo),
         replace_document=ReplaceDocumentUseCase(docs_repo, resolved_documents),
         delete_document=DeleteDocumentUseCase(docs_repo),
@@ -284,6 +289,13 @@ def build_container(
             on_approved=rag_index.execute,
         ),
         knowledge_repo=k_repo,
+        exam_discovery=ExamDiscoveryService(
+            mcp_port=exam_discovery_mcp or PciConcursosMcpClient(),
+            notices_repo=notices_repo,
+            role_router=role_router,
+            vault_repo=docs_repo,
+            upload_documents=upload_docs_uc,
+        ),
     )
 
 

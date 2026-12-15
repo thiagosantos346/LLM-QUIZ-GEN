@@ -253,3 +253,44 @@ class ILlmJsonGatewayPort(ABC):
         max_tokens: int = 1200,
         timeout_seconds: float = 90.0,
     ) -> dict[str, Any] | list[Any] | None: ...
+
+
+@dataclass(frozen=True)
+class DiscoveredExam:
+    """Normalized exam metadata returned by an external exam discovery MCP server."""
+
+    external_id: str
+    title: str
+    organization: str
+    year: int | None
+    board: str
+    page_url: str
+    slug: str
+
+
+@dataclass(frozen=True)
+class DownloadedExamFile:
+    """Single PDF file downloaded from an exam source."""
+
+    filename: str
+    content: bytes
+    url: str
+
+
+@dataclass(frozen=True)
+class ExamDownloadResult:
+    """Outcome of downloading exam/answer-key PDFs from a discovered exam page."""
+
+    files: tuple[DownloadedExamFile, ...]
+    blocked_by_antibot: bool = False
+    detail: str = ""
+
+
+class IExamDiscoveryMcpPort(ABC):
+    """Port for querying external MCP exam catalogs (e.g. PCI Concursos) and fetching PDFs."""
+
+    @abstractmethod
+    def search_exams(self, query: str) -> list[DiscoveredExam]: ...
+
+    @abstractmethod
+    def download_exam_pdfs(self, exam: DiscoveredExam) -> ExamDownloadResult: ...

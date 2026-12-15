@@ -15,8 +15,9 @@ import type {
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { OperationProgressBar, type ProgressTone } from "../shared/OperationProgressBar";
+import { ExamDiscoveryPanel } from "./ExamDiscoveryPanel";
 
-type VaultSubTab = "pairs" | "orphan_exams" | "orphan_keys";
+type VaultSubTab = "pairs" | "orphan_exams" | "orphan_keys" | "discover";
 
 export interface DocumentVaultTabProps {
   readonly notices: readonly PublicNotice[];
@@ -553,6 +554,7 @@ export function DocumentVaultTab({
             { id: "pairs", label: `Pares Prontos (${data.pairs.length})` },
             { id: "orphan_exams", label: `Provas Órfãs (${data.orphan_exams.length})` },
             { id: "orphan_keys", label: `Gabaritos Órfãos (${data.orphan_answer_keys.length})` },
+            { id: "discover", label: "Buscar Provas (IA + MCP)" },
           ] as const
         ).map((t) => (
           <button
@@ -973,6 +975,16 @@ export function DocumentVaultTab({
             ))
           )}
         </div>
+      )}
+      {subTab === "discover" && (
+        <ExamDiscoveryPanel
+          notices={notices}
+          onImported={async () => {
+            await reload();
+            setSubTab("orphan_exams");
+          }}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );
