@@ -73,7 +73,5 @@ __pycache__/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
-backend/storage/*.db
-backend/storage/assets/*.png
-backend/storage/chroma/
-local-llm/models/*.gguf
+backend/storage/
+local-llm/models/
