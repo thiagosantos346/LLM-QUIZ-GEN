@@ -23,6 +23,26 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
   const [inspectedId, setInspectedId] = useState<string | null>(notices[0]?.id ?? null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [restructuringId, setRestructuringId] = useState<string | null>(null);
+
+  const restructureWithAi = async (noticeId: string) => {
+    setError(null);
+    setRestructuringId(noticeId);
+    try {
+      const resp = await fetch(`/api/v1/public-notices/${encodeURIComponent(noticeId)}/restructure`, {
+        method: "POST",
+      });
+      if (!resp.ok) {
+        const body = (await resp.json().catch(() => ({}))) as { detail?: string };
+        throw new Error(body.detail ?? `Erro HTTP ${resp.status}`);
+      }
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao reestruturar edital com IA.");
+    } finally {
+      setRestructuringId(null);
+    }
+  };
 
   const previewNodes = useMemo(
     () => (rawText.trim() ? extractor.extract(rawText, "preview") : []),
@@ -37,6 +57,10 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
     setBusy(true);
     try {
       const created = await registerNotice.execute({ title, rawText });
+      // Best-effort semantic restructuring via active LLM (keeps parenthesis-safe fallback if offline)
+      await fetch(`/api/v1/public-notices/${encodeURIComponent(created.id)}/restructure`, {
+        method: "POST",
+      }).catch(() => undefined);
       setTitle("");
       setRawText("");
       setInspectedId(created.id);
@@ -93,6 +117,15 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
                   >
                     <p className="font-semibold text-slate-800">{n.title}</p>
                     <p className="text-xs text-slate-500">{n.extractedNodes.length} bloco(s) extraído(s)</p>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={restructuringId === n.id}
+                    onClick={() => void restructureWithAi(n.id)}
+                    title="Reorganizar subtópicos tematicamente com IA (sem quebras de regex)"
+                    className="rounded-full bg-white px-3 py-1 text-xs font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50 disabled:opacity-50"
+                  >
+                    {restructuringId === n.id ? "Estruturando…" : "Estruturar IA"}
                   </button>
                   <button
                     type="button"

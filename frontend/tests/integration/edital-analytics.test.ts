@@ -74,6 +74,24 @@ describe("SyllabusExtractorService — TCE GO - TI", () => {
       "processo de controle externo, contraditório e ampla defesa",
     ]);
   });
+
+  it("never breaks parenthetical enumerations or mid-phrase wraps like TCE GO - GERAL", () => {
+    const raw = [
+      "Língua Portuguesa",
+      "Compreensão e interpretação de textos de gêneros",
+      "variados. Sinonímia e",
+      "antonímia. Redação",
+      "(confronto e reconhecimento de frases corretas e incorretas; organização e reorganização de orações e períodos; equivalência e",
+      "transformação de estruturas).",
+    ].join("\n");
+    const nodes = new SyllabusExtractorService().extract(raw, "tce-geral");
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]?.children.map((c) => c.title)).toEqual([
+      "Compreensão e interpretação de textos de gêneros variados",
+      "Sinonímia e antonímia",
+      "Redação (confronto e reconhecimento de frases corretas e incorretas; organização e reorganização de orações e períodos; equivalência e transformação de estruturas)",
+    ]);
+  });
 });
 
 describe("RegisterPublicNoticeUseCase & ListPublicNoticesUseCase", () => {

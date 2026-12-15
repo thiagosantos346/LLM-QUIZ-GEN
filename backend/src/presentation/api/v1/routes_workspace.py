@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from src.application.services.llm_syllabus_structurer import LlmSyllabusStructurerService
 from src.application.services.llm_topic_classifier import LlmQuestionTopicClassifier
 from src.infrastructure.persistence.sqlite_repositories import SqliteQuestionRepository
 from src.presentation.dependencies import ServiceContainer, get_container
@@ -62,6 +63,37 @@ def delete_public_notice(
     container: ServiceContainer = Depends(get_container),
 ) -> None:
     container.notices_repo.delete(notice_id)
+
+
+@router.post("/api/v1/public-notices/{notice_id}/restructure")
+def restructure_public_notice(
+    notice_id: str,
+    container: ServiceContainer = Depends(get_container),
+) -> dict[str, Any]:
+    existing = container.notices_repo.get_by_id(notice_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail=f"Edital '{notice_id}' não encontrado.")
+
+    structurer = LlmSyllabusStructurerService(role_router=container.role_router)
+    nodes, method_used = structurer.structure_syllabus(
+        notice_id=notice_id,
+        notice_title=str(existing.get("title", "")),
+        raw_text=str(existing.get("raw_text", "") or ""),
+    )
+    updated = container.notices_repo.save(
+        {
+            **existing,
+            "extracted_nodes": nodes,
+        }
+    )
+    # Clear stale classifications so questions re-map cleanly onto the restructured subtopics
+    container.notices_repo.clear_classifications(notice_id)
+    return {
+        "notice": updated,
+        "method_used": method_used,
+        "block_count": len(nodes),
+        "subtopic_count": sum(len(n.get("children") or []) for n in nodes),
+    }
 
 
 @router.get("/api/v1/public-notices/{notice_id}/classifications")
