@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from src.application.audit.quality_chain import QualityAuditChain
 from src.application.services.board_stylometry_service import BoardStylometryService
+from src.application.services.official_web_research_service import OfficialWebResearchService
 from src.application.strategies.board_emulation import BoardEmulationRegistry
 from src.domain import (
     AlternativeMap,
@@ -67,6 +68,7 @@ class DualModeGenerateQuestionsUseCase:
         llm: IStructuredLlmPort,
         emulation: BoardEmulationRegistry | None = None,
         stylometry: BoardStylometryService | None = None,
+        web_research: OfficialWebResearchService | None = None,
     ) -> None:
         self._knowledge = knowledge_repo
         self._questions = questions_repo
@@ -77,6 +79,7 @@ class DualModeGenerateQuestionsUseCase:
         self._llm = llm
         self._emulation = emulation or BoardEmulationRegistry()
         self._stylometry = stylometry
+        self._web_research = web_research
         self._audit_chain = QualityAuditChain(llm)
 
     def execute(
@@ -90,6 +93,7 @@ class DualModeGenerateQuestionsUseCase:
         topic_id: str | None = None,
         prompt: str | None = None,
         methodologies: list[str] | None = None,
+        use_web_research: bool = True,
     ) -> list[GeneratedReviewItem]:
         if count < 1 or count > 10:
             raise ValueError("count deve estar entre 1 e 10.")
@@ -113,22 +117,28 @@ class DualModeGenerateQuestionsUseCase:
                 else:
                     topic_label = resolved_topic_id
                     resolved_discipline = str(notice.get("title") or "Edital")
-                raw_notice_text = str(notice.get("raw_text") or "").strip()
-                if raw_notice_text:
-                    chunks.append(
-                        f"Edital {notice.get('title')}: {topic_label}\n{raw_notice_text[:900]}"
-                    )
             else:
                 topic_label = resolved_topic_id
                 resolved_discipline = resolved_topic_id
 
             rag_chunks = self._retrieve_knowledge_chunks(topic_label)
             if rag_chunks:
-                chunks = rag_chunks + chunks
+                chunks.extend(rag_chunks)
+
+            if use_web_research and self._web_research is not None:
+                official_sources = self._web_research.research_topic(
+                    topic=topic_label,
+                    discipline=resolved_discipline,
+                    max_sources=3,
+                )
+                for src in official_sources:
+                    chunks.append(src.to_chunk())
+
             if not chunks:
                 chunks = [
-                    f"Tópico oficial do edital: {topic_label} ({resolved_discipline}). "
-                    f"Elabore questão inédita no padrão da banca {banca}."
+                    f"Tópico oficial do edital: {topic_label} (Disciplina: {resolved_discipline}). "
+                    f"Elabore questão técnica e rigorosa EXCLUSIVAMENTE sobre este tópico no "
+                    f"padrão de escrita da banca {banca}."
                 ]
         else:
             if not prompt or not prompt.strip():

@@ -12,6 +12,7 @@ from pathlib import Path
 from src.application.services.batch_job_manager import BatchJobManager
 from src.application.services.board_stylometry_service import BoardStylometryService
 from src.application.services.exam_discovery_service import ExamDiscoveryService
+from src.application.services.official_web_research_service import OfficialWebResearchService
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
 from src.application.use_cases.clear_question_bank_use_case import ClearQuestionBankUseCase
@@ -291,6 +292,7 @@ def build_container(
                     role_router=role_router,
                 )
             ),
+            web_research=OfficialWebResearchService(),
         ),
         review_question=ReviewQuestionUseCase(
             questions_repo=q_repo,

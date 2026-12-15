@@ -71,6 +71,7 @@ export interface DualGenerateRequestDto {
   readonly count?: number;
   readonly bloom_level?: string;
   readonly methodologies?: readonly string[];
+  readonly use_web_research?: boolean;
 }
 
 export interface ReviewableQuestionDto {

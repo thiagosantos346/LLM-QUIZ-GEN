@@ -35,6 +35,7 @@ class DualGenerateQuestionsIn(BaseModel):
     count: int = Field(default=1, ge=1, le=10)
     bloom_level: str = "aplicar"
     methodologies: list[str] | None = None
+    use_web_research: bool = True
 
 
 class ReviewableQuestionOut(BaseModel):
@@ -143,6 +144,7 @@ def generate_dual_mode(
             topic_id=payload.topic_id,
             prompt=payload.prompt,
             methodologies=payload.methodologies,
+            use_web_research=payload.use_web_research,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

@@ -101,3 +101,14 @@ def test_board_dna_profile_warns_when_empty_and_mines_when_populated(tmp_path: P
     assert xray["question_uid"] == "fcc-ti-1"
     assert xray["board"] == "FCC"
     assert len(xray["solving_strategy"]) >= 1
+
+    # 5. Stylometric fingerprint NEVER injects raw old question texts (zero topic leakage)
+    block, few_shots, meta = container.board_stylometry.build_twin_prompt_block(
+        board="FCC",
+        topic="Engenharia de Software Assistida por IA e Sistemas Agentivos",
+    )
+    assert few_shots == []
+    assert "IMPRESSÃO DIGITAL DE ESCRITA" in block
+    assert "REGRA DE SEPARAÇÃO ESTILO vs. CONTEÚDO" in block
+    assert meta["stats"]["avg_statement_words"] > 0
+

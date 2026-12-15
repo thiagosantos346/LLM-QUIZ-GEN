@@ -569,7 +569,7 @@ class BoardStylometryService:
         discipline: str | None = None,
         methodology_ids: list[str] | None = None,
     ) -> tuple[str, list[str], dict[str, Any]]:
-        """Build the 'Escritor Gêmeo' prompt instructions + real exemplars + coverage report."""
+        """Build pure 'Impressão Digital' style instructions (no raw old questions)."""
         profile_data = self.analyze_board_style(
             board=board,
             topic=topic,
@@ -581,21 +581,30 @@ class BoardStylometryService:
         stats = profile_data["stats"]
 
         lines: list[str] = [
-            f"=== PERFIL ESCRITOR GÊMEO DA BANCA {profile_data['display_name']} ===",
+            f"=== IMPRESSÃO DIGITAL DE ESCRITA DA BANCA {profile_data['display_name']} ===",
+            "REGRA DE SEPARAÇÃO ESTILO vs. CONTEÚDO: Use os parâmetros abaixo APENAS para "
+            "reproduzir o ritmo de escrita, tamanho, vocabulário e armadilhas da banca. "
+            f"O conteúdo técnico DEVE ser 100% sobre '{topic}' (NUNCA mude de assunto).",
             f"Persona de escrita: {profile_data['writing_persona']}",
         ]
         if stats["sample_count"] > 0:
             lines.append(
-                f"Métricas reais mineradas do banco ({stats['sample_count']} questões): "
-                f"enunciado médio ~{stats['avg_statement_chars']} caracteres; "
-                f"alternativa média ~{stats['avg_alternative_chars']} caracteres; "
+                f"Impressão digital minerada de {stats['sample_count']} questão(ões) reais: "
+                f"enunciado médio ~{stats['avg_statement_words']} palavras "
+                f"(~{stats['avg_sentences_per_stem']} frases); "
+                f"alternativa média ~{stats['avg_alternative_words']} palavras "
+                f"(razão máx/mín {stats['alt_length_ratio']}x); "
                 f"estudo de caso: {stats['pct_case_study']}%; "
                 f"assertivas I/II/III: {stats['pct_numbered_items']}%; "
                 f"código/tabela: {stats['pct_with_code_or_table']}%."
             )
+        if stats.get("opening_patterns"):
+            lines.append(
+                "Aberturas características da banca: " + " | ".join(stats["opening_patterns"][:5])
+            )
         if stats["frequent_commands"]:
             lines.append(
-                "Comandos típicos da banca: " + " | ".join(stats["frequent_commands"][:5])
+                "Comandos de fechamento típicos: " + " | ".join(stats["frequent_commands"][:5])
             )
 
         lines.append("\nPadrões de armadilhas e indução ao erro da banca:")
@@ -615,15 +624,8 @@ class BoardStylometryService:
         for m in methods:
             lines.append(f"- [{m.name}] {m.prompt_instruction}")
 
-        few_shots: list[str] = []
-        for ex in profile_data["exemplars"]:
-            alts = " | ".join(f"{k}) {v}" for k, v in ex["alternatives"].items())
-            few_shots.append(
-                f"[Questão real {ex['board']} {ex['year'] or ''}]\n"
-                f"Enunciado: {ex['statement']}\nAlternativas: {alts}"
-            )
-
-        return "\n".join(lines), few_shots, profile_data
+        # Deliberately pass NO raw old questions into the prompt so the LLM never leaks old topics
+        return "\n".join(lines), [], profile_data
 
     def analyze_question_xray(
         self,
@@ -729,9 +731,7 @@ class BoardStylometryService:
                         "letter": k,
                         "role": "Gabarito" if answer and k == answer else "Distrator",
                         "trap_type": (
-                            "Gabarito oficial"
-                            if answer and k == answer
-                            else "Análise estrutural"
+                            "Gabarito oficial" if answer and k == answer else "Análise estrutural"
                         ),
                         "analysis": f"Extensão: {len(v)} caracteres.",
                     }
@@ -760,9 +760,7 @@ class BoardStylometryService:
         ]
 
     @staticmethod
-    def _filter_by_theme(
-        questions: list[ExtractedQuestion], theme: str
-    ) -> list[ExtractedQuestion]:
+    def _filter_by_theme(questions: list[ExtractedQuestion], theme: str) -> list[ExtractedQuestion]:
         theme_tokens = _normalize_tokens(theme)
         if not theme_tokens:
             return questions
@@ -785,28 +783,44 @@ class BoardStylometryService:
             return {
                 "sample_count": 0,
                 "avg_statement_chars": 0,
+                "avg_statement_words": 0,
+                "avg_sentences_per_stem": 0.0,
                 "avg_alternative_chars": 0,
+                "avg_alternative_words": 0,
                 "alt_length_ratio": 1.0,
                 "pct_case_study": 0,
                 "pct_numbered_items": 0,
                 "pct_with_code_or_table": 0,
                 "pct_with_images": 0,
                 "pct_negative_command": 0,
+                "opening_patterns": [],
                 "frequent_commands": [],
             }
 
         stem_lens = [len(q.statement.raw) for q in questions]
+        stem_words = [len(q.statement.raw.split()) for q in questions]
+        stem_sents = [
+            max(1, len([s for s in re.split(r"[.!?]+", q.statement.raw) if s.strip()]))
+            for q in questions
+        ]
         alt_lens: list[int] = []
+        alt_words: list[int] = []
         ratios: list[float] = []
         case_cnt = 0
         items_cnt = 0
         code_cnt = 0
         img_cnt = 0
         neg_cnt = 0
+        openings: Counter[str] = Counter()
         commands: Counter[str] = Counter()
 
         for q in questions:
             s = q.statement.raw
+            words = s.split()
+            if len(words) >= 3:
+                opener = " ".join(words[:3]).strip(" ,:;-–")
+                if len(opener) >= 8 and not opener[0].isdigit():
+                    openings[opener] += 1
             if _CASE_CLUE_RE.search(s):
                 case_cnt += 1
             if _ITEMS_RE.search(s):
@@ -825,18 +839,23 @@ class BoardStylometryService:
             if adict:
                 lens = [len(v) for v in adict.values()]
                 alt_lens.extend(lens)
+                alt_words.extend(len(v.split()) for v in adict.values())
                 ratios.append(max(lens) / max(min(lens), 1))
 
         return {
             "sample_count": n,
             "avg_statement_chars": round(sum(stem_lens) / n),
+            "avg_statement_words": round(sum(stem_words) / n),
+            "avg_sentences_per_stem": round(sum(stem_sents) / n, 1),
             "avg_alternative_chars": round(sum(alt_lens) / max(len(alt_lens), 1)),
+            "avg_alternative_words": round(sum(alt_words) / max(len(alt_words), 1)),
             "alt_length_ratio": round(sum(ratios) / max(len(ratios), 1), 2),
             "pct_case_study": round((case_cnt / n) * 100),
             "pct_numbered_items": round((items_cnt / n) * 100),
             "pct_with_code_or_table": round((code_cnt / n) * 100),
             "pct_with_images": round((img_cnt / n) * 100),
             "pct_negative_command": round((neg_cnt / n) * 100),
+            "opening_patterns": [op for op, _ in openings.most_common(5)],
             "frequent_commands": [cmd for cmd, _ in commands.most_common(6)],
         }
 

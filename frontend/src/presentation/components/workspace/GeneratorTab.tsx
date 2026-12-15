@@ -79,6 +79,7 @@ export function GeneratorTab({
     "correct_first_derivation",
     "tri_high_discrimination",
   ]);
+  const [useWebResearch, setUseWebResearch] = useState<boolean>(true);
   const [styleCoverage, setStyleCoverage] = useState<{
     readonly theme_match_count: number;
     readonly total_board_questions: number;
@@ -182,11 +183,17 @@ export function GeneratorTab({
           count: Math.min(quantity, 10),
           bloom_level: bloom,
           methodologies: selectedMethods,
+          use_web_research: useWebResearch,
         });
         setPendingItems((prev) => [...generated, ...prev]);
       } else {
         const chosenTopic = topicId || selectedTopicIds[0] || noticeTopics[0]?.id;
         if (chosenTopic && activeNotice) {
+          setGenerationStage(
+            useWebResearch
+              ? `Pesquisando fontes oficiais e gerando ${quantity} questão(ões) (${board})…`
+              : `Gerando ${quantity} questão(ões) com impressão digital da banca ${board}…`
+          );
           const generated = await vault.generateDual({
             mode: "EDITAL_TOPIC",
             public_notice_id: activeNotice.id,
@@ -195,10 +202,10 @@ export function GeneratorTab({
             count: Math.min(quantity, 10),
             bloom_level: bloom,
             methodologies: selectedMethods,
+            use_web_research: useWebResearch,
           });
           setPendingItems((prev) => [...generated, ...prev]);
         }
-        setGenerationStage("Sincronizando e validando questões geradas…");
         const out = await generate.execute({
           board,
           topicIds: selectedTopicIds,
@@ -405,6 +412,26 @@ export function GeneratorTab({
             </span>
           </div>
         )}
+
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-2xl bg-indigo-50/60 p-3 text-xs text-indigo-950 ring-1 ring-indigo-200/80">
+          <input
+            type="checkbox"
+            checked={useWebResearch}
+            onChange={(e) => setUseWebResearch(e.target.checked)}
+            className="mt-0.5 shrink-0 accent-indigo-600"
+          />
+          <span>
+            <strong className="block font-semibold">
+              Embasar conteúdo em fontes oficiais na web (Anthropic, GitHub Copilot, MCP, OWASP,
+              PostgreSQL, Planalto…)
+            </strong>
+            <span className="text-[11px] text-indigo-800/90">
+              A impressão digital da banca vem do seu banco (apenas estilo/ritmo); o conteúdo
+              técnico de temas novos ou raros é buscado em documentação oficial para evitar
+              desvio de tema.
+            </span>
+          </span>
+        </label>
 
         {methodologies.length > 0 && (
           <div className="space-y-2 rounded-2xl bg-slate-50 p-3.5 text-xs ring-1 ring-slate-200">
