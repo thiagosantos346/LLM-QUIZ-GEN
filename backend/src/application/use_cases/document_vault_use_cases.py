@@ -21,6 +21,7 @@ from src.application.services.batch_ingestion_services import (
     ExamSignature,
     PdfRoleClassifierService,
 )
+from src.application.services.exam_category_inspector import ExamCategoryInspector
 from src.application.strategies.question_segmenter import GenericExamParserStrategy
 from src.application.use_cases.rag_use_cases import (
     IndexQuestionsForRagUseCase,
@@ -42,44 +43,6 @@ from src.domain import (
 )
 from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
 from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
-
-_SECTION_HEADING_RE = re.compile(
-    r"^(?:CONHECIMENTOS\s+(?:GERAIS|B[ÁA]SICOS|ESPEC[ÍI]FICOS)(?:\s*[-–:]\s*.*)?|"
-    r"L[ÍI]NGUA\s+PORTUGUESA|RACIOC[ÍI]NIO\s+L[ÓO]GICO(?:\s+E\s+MATEM[ÁA]TICO)?|"
-    r"MATEM[ÁA]TICA(?:\s+FINANCEIRA)?|DIREITO\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ\s]{3,40}|"
-    r"CONTROLE\s+EXTERNO|AUDITORIA(?:\s+GOVERNAMENTAL)?|"
-    r"ADMINISTRA[ÇC][ÃA]O\s+(?:P[ÚU]BLICA|FINANCEIRA|GERAL)|"
-    r"CONTABILIDADE(?:\s+P[ÚU]BLICA|\s+GERAL)?|"
-    r"TECNOLOGIA\s+DA\s+INFORMA[ÇC][ÃA]O|ENGENHARIA\s+DE\s+SOFTWARE|"
-    r"BANCO\s+DE\s+DADOS|SEGURAN[ÇC]A\s+DA\s+INFORMA[ÇC][ÃA]O|"
-    r"REDES\s+DE\s+COMPUTADORES|GOVERNAN[ÇC]A\s+DE\s+TI|"
-    r"LEGISLA[ÇC][ÃA]O(?:\s+ESPEC[ÍI]FICA|\s+INSTITUCIONAL)?|INFORM[ÁA]TICA)$",
-    re.IGNORECASE,
-)
-
-_Q_NUM_RE = re.compile(
-    r"^\s*(?:(?:QUEST[ÃA]O|Quest[ãa]o)\s*0*(\d{1,3})\b|"
-    r"0*(\d{1,3})\s*[\.\-–]\s+[A-ZÁÉÍÓÚÂÊÔÃÕÇ]|"
-    r"0*(\d{1,3})\s*$)"
-)
-
-
-def _extract_fast_pages_text(raw_bytes: bytes) -> list[str]:
-    """Fast text-only extraction for category inspection (skips image/drawing rendering)."""
-    doc: Any = pymupdf.open(stream=raw_bytes, filetype="pdf")  # type: ignore[no-untyped-call]
-    try:
-        pages_text: list[str] = []
-        for page in doc:
-            raw = str(page.get_text("text") or "")
-            cleaned = "\n".join(
-                ln
-                for ln in raw.splitlines()
-                if "pcimarkpci" not in ln.lower() and "www.pciconcursos" not in ln.lower()
-            )
-            pages_text.append(cleaned)
-        return pages_text
-    finally:
-        doc.close()
 
 
 def _safe_filename(filename: str) -> str:
@@ -561,6 +524,7 @@ class InspectPairCategoriesUseCase:
         self._pdf_parser = pdf_parser
         self._assets_dir = assets_dir
         self._segmenter = GenericExamParserStrategy()
+        self._inspector = ExamCategoryInspector()
 
     def execute(self, pair_id: str, *, force: bool = False) -> list[ExamCategorySection]:
         pair = self._repo.find_pair(pair_id)
@@ -577,47 +541,7 @@ class InspectPairCategoriesUseCase:
             raise ValueError("Arquivo PDF da prova não encontrado no cofre.")
 
         raw_bytes = Path(exam_doc.storage_path).read_bytes()
-        pages_text = _extract_fast_pages_text(raw_bytes)
-
-        sections_map: dict[str, list[int]] = {}
-        section_order: list[str] = []
-        current_section = "Prova Completa"
-
-        for page_text in pages_text:
-            for raw_line in page_text.splitlines():
-                line = raw_line.strip()
-                if not line:
-                    continue
-                if len(line) <= 70 and _SECTION_HEADING_RE.match(line):
-                    normalized_name = " ".join(line.split()).title()
-                    current_section = normalized_name
-                    if current_section not in sections_map:
-                        sections_map[current_section] = []
-                        section_order.append(current_section)
-                    continue
-                q_m = _Q_NUM_RE.match(line)
-                if q_m:
-                    qnum = int(q_m.group(1) or q_m.group(2) or q_m.group(3))
-                    if 1 <= qnum <= 150:
-                        if current_section not in sections_map:
-                            sections_map[current_section] = []
-                            section_order.append(current_section)
-                        if qnum not in sections_map[current_section]:
-                            sections_map[current_section].append(qnum)
-
-        categories: list[ExamCategorySection] = []
-        for name in section_order:
-            nums = sorted(sections_map[name])
-            if not nums:
-                continue
-            categories.append(
-                ExamCategorySection(
-                    name=name,
-                    start_question=nums[0],
-                    end_question=nums[-1],
-                    question_count=len(nums),
-                )
-            )
+        categories = self._inspector.inspect_pdf_bytes(raw_bytes)
 
         if not categories:
             # Lightweight fallback: try full parser only when text-only found nothing
