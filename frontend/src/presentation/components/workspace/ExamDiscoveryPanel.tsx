@@ -51,9 +51,8 @@ interface DiscoveryResultDto {
 }
 
 interface ImportFeedback {
-  readonly status: "imported" | "antibot_blocked" | "no_pdfs_found" | "error";
+  readonly status: "imported" | "error";
   readonly detail: string;
-  readonly page_url?: string;
 }
 
 const BOARD_OPTIONS = ["FGV", "FCC", "CEBRASPE", "VUNESP", "IBFC", "FUMARC"] as const;
@@ -88,6 +87,7 @@ export function ExamDiscoveryPanel({
   const [error, setError] = useState<string | null>(null);
 
   const [importingSlug, setImportingSlug] = useState<string | null>(null);
+  const [openedSlugs, setOpenedSlugs] = useState<Record<string, boolean>>({});
   const [importStatusBySlug, setImportStatusBySlug] = useState<Record<string, ImportFeedback>>({});
 
   // Sync noticeId if notices list arrives asynchronously
@@ -224,59 +224,6 @@ export function ExamDiscoveryPanel({
     } finally {
       setSearching(false);
       setSearchProgress(null);
-    }
-  };
-
-  const handleImport = async (exam: DiscoveredCandidateDto) => {
-    setImportingSlug(exam.slug);
-    setError(null);
-    try {
-      const resp = await fetch("/api/v1/discovery/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          external_id: exam.external_id,
-          slug: exam.slug,
-          title: exam.title,
-          organization: exam.organization,
-          year: exam.year,
-          board: exam.board,
-          page_url: exam.page_url,
-        }),
-      });
-      const body = (await resp.json().catch(() => ({}))) as {
-        status?: "imported" | "antibot_blocked" | "no_pdfs_found";
-        imported_count?: number;
-        detail?: string;
-        page_url?: string;
-      };
-      if (!resp.ok) {
-        throw new Error(body.detail ?? `Erro HTTP ${resp.status}`);
-      }
-      const status = body.status ?? "no_pdfs_found";
-      setImportStatusBySlug((prev) => ({
-        ...prev,
-        [exam.slug]: {
-          status,
-          detail: body.detail ?? "",
-          page_url: body.page_url ?? exam.page_url,
-        },
-      }));
-      if (status === "imported" && (body.imported_count ?? 0) > 0) {
-        onNotify?.("success", body.detail ?? "PDFs importados para o Cofre.");
-        await onImported();
-      } else {
-        onNotify?.("error", body.detail ?? "Download automático indisponível; abra a página na PCI.");
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : "Falha ao importar PDFs da prova.";
-      setImportStatusBySlug((prev) => ({
-        ...prev,
-        [exam.slug]: { status: "error", detail: msg, page_url: exam.page_url },
-      }));
-      onNotify?.("error", msg);
-    } finally {
-      setImportingSlug(null);
     }
   };
 
@@ -537,6 +484,15 @@ export function ExamDiscoveryPanel({
             )}
           </div>
 
+          {result.candidates.length > 0 && (
+            <p className="rounded-xl bg-indigo-50/70 px-3.5 py-2 text-[11px] text-indigo-900 ring-1 ring-indigo-200/70">
+              <strong>Como importar:</strong> o site da PCI Concursos exige verificação humana no
+              navegador para liberar os PDFs. Clique em <strong>1. Baixar na PCI</strong> para
+              salvar a prova e o gabarito e depois em <strong>2. Enviar PDFs ao Cofre</strong> no
+              próprio card.
+            </p>
+          )}
+
           {result.candidates.length === 0 ? (
             <p className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500 ring-1 ring-slate-200">
               Nenhuma prova encontrada no MCP para os filtros atuais. Tente ampliar as bancas ou
@@ -596,75 +552,71 @@ export function ExamDiscoveryPanel({
                       </div>
 
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={isImporting || importingSlug !== null}
-                          onClick={() => void handleImport(exam)}
-                          className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                        >
-                          <MaterialIcon name="cloud_download" className="text-sm" />
-                          {isImporting ? "Importando…" : "Baixar p/ Cofre"}
-                        </button>
                         <a
                           href={exam.page_url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50"
+                          onClick={() =>
+                            setOpenedSlugs((prev) => ({ ...prev, [exam.slug]: true }))
+                          }
+                          className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                            openedSlugs[exam.slug]
+                              ? "bg-slate-100 text-slate-700 ring-1 ring-slate-300 hover:bg-slate-200"
+                              : "bg-indigo-600 text-white hover:bg-indigo-700"
+                          }`}
                         >
                           <MaterialIcon name="open_in_new" className="text-sm" />
-                          Abrir na PCI
+                          {openedSlugs[exam.slug] ? "1. Aberta na PCI ✓" : "1. Baixar na PCI"}
                         </a>
+                        <label
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                            isImporting || importingSlug !== null
+                              ? "pointer-events-none opacity-50"
+                              : ""
+                          } ${
+                            openedSlugs[exam.slug]
+                              ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                              : "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-100"
+                          }`}
+                        >
+                          <MaterialIcon name="upload_file" className="text-sm" />
+                          <span>
+                            {isImporting ? "Enviando…" : "2. Enviar PDFs ao Cofre"}
+                          </span>
+                          <input
+                            type="file"
+                            multiple
+                            accept="application/pdf,.pdf"
+                            disabled={isImporting || importingSlug !== null}
+                            className="sr-only"
+                            onChange={(e) => {
+                              void handleManualUploadForExam(exam.slug, e.target.files);
+                              e.currentTarget.value = "";
+                            }}
+                          />
+                        </label>
                       </div>
                     </div>
 
                     {isImporting && (
                       <OperationProgressBar
-                        label="Baixando prova e gabarito para o Cofre de PDFs…"
+                        label="Enviando PDFs da prova e gabarito para o Cofre…"
                         detail={exam.title}
                         tone="emerald"
-                        expectedSeconds={10}
+                        expectedSeconds={8}
                       />
                     )}
 
                     {fb && (
                       <div
                         role="status"
-                        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[11px] ring-1 ${
+                        className={`rounded-xl px-3 py-2 text-[11px] ring-1 ${
                           fb.status === "imported"
                             ? "bg-emerald-50 text-emerald-900 ring-emerald-200"
-                            : fb.status === "antibot_blocked"
-                              ? "bg-amber-50 text-amber-900 ring-amber-200"
-                              : "bg-red-50 text-red-800 ring-red-200"
+                            : "bg-red-50 text-red-800 ring-red-200"
                         }`}
                       >
-                        <span className="min-w-0 flex-1">{fb.detail}</span>
-                        {fb.status === "antibot_blocked" && (
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
-                            {fb.page_url && (
-                              <a
-                                href={fb.page_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-950 hover:bg-amber-200"
-                              >
-                                1. Abrir na PCI →
-                              </a>
-                            )}
-                            <label className="cursor-pointer rounded-full bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-700">
-                              2. Enviar PDFs baixados
-                              <input
-                                type="file"
-                                multiple
-                                accept="application/pdf,.pdf"
-                                className="sr-only"
-                                onChange={(e) => {
-                                  void handleManualUploadForExam(exam.slug, e.target.files);
-                                  e.currentTarget.value = "";
-                                }}
-                              />
-                            </label>
-                          </div>
-                        )}
+                        {fb.detail}
                       </div>
                     )}
                   </article>
