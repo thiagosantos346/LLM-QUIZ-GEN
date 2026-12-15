@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from src.presentation.api.v1.routes_board_dna import router as board_dna_router
 from src.presentation.api.v1.routes_discovery import router as discovery_router
 from src.presentation.api.v1.routes_documents import router as documents_router
 from src.presentation.api.v1.routes_extractions import router as extractions_router
@@ -63,6 +64,7 @@ def create_app(container: ServiceContainer | None = None) -> FastAPI:
             "version": "1.0.0",
         }
 
+    app.include_router(board_dna_router)
     app.include_router(discovery_router)
     app.include_router(documents_router)
     app.include_router(extractions_router)

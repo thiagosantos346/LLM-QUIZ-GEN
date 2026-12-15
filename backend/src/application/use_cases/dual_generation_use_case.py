@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from src.application.audit.quality_chain import QualityAuditChain
+from src.application.services.board_stylometry_service import BoardStylometryService
 from src.application.strategies.board_emulation import BoardEmulationRegistry
 from src.domain import (
     AlternativeMap,
@@ -65,6 +66,7 @@ class DualModeGenerateQuestionsUseCase:
         knowledge_vectors: IVectorStorePort,
         llm: IStructuredLlmPort,
         emulation: BoardEmulationRegistry | None = None,
+        stylometry: BoardStylometryService | None = None,
     ) -> None:
         self._knowledge = knowledge_repo
         self._questions = questions_repo
@@ -74,6 +76,7 @@ class DualModeGenerateQuestionsUseCase:
         self._vectors = knowledge_vectors
         self._llm = llm
         self._emulation = emulation or BoardEmulationRegistry()
+        self._stylometry = stylometry
         self._audit_chain = QualityAuditChain(llm)
 
     def execute(
@@ -86,6 +89,7 @@ class DualModeGenerateQuestionsUseCase:
         public_notice_id: str | None = None,
         topic_id: str | None = None,
         prompt: str | None = None,
+        methodologies: list[str] | None = None,
     ) -> list[GeneratedReviewItem]:
         if count < 1 or count > 10:
             raise ValueError("count deve estar entre 1 e 10.")
@@ -136,15 +140,30 @@ class DualModeGenerateQuestionsUseCase:
 
         profile = self._providers.get_active()
         strategy = self._emulation.get(banca)
-        few_shots = strategy.select_style_few_shots(
-            self._questions, target_topic=topic_label, limit=3
-        )
-        system_prompt = strategy.build_system_prompt(
-            topic=topic_label,
-            bloom_level=bloom_level,
-            quantity=count,
-            style_few_shots=few_shots,
-        )
+        if self._stylometry is not None:
+            twin_block, few_shots, _style_meta = self._stylometry.build_twin_prompt_block(
+                board=strategy.board_id,
+                topic=topic_label,
+                discipline=resolved_discipline,
+                methodology_ids=methodologies,
+            )
+            system_prompt = strategy.build_system_prompt(
+                topic=topic_label,
+                bloom_level=bloom_level,
+                quantity=count,
+                style_few_shots=few_shots,
+            )
+            system_prompt = f"{system_prompt}\n\n{twin_block}"
+        else:
+            few_shots = strategy.select_style_few_shots(
+                self._questions, target_topic=topic_label, limit=3
+            )
+            system_prompt = strategy.build_system_prompt(
+                topic=topic_label,
+                bloom_level=bloom_level,
+                quantity=count,
+                style_few_shots=few_shots,
+            )
         if mode == "CUSTOM_PROMPT" and prompt:
             system_prompt = (
                 f"{system_prompt}\n\nDIRETRIZ EXPLÍCITA DO USUÁRIO:\n{prompt.strip()}"

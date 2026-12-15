@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.application.services.batch_job_manager import BatchJobManager
+from src.application.services.board_stylometry_service import BoardStylometryService
 from src.application.services.exam_discovery_service import ExamDiscoveryService
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
@@ -117,6 +118,7 @@ class ServiceContainer:
     review_question: ReviewQuestionUseCase
     knowledge_repo: SqliteKnowledgeRepository
     exam_discovery: ExamDiscoveryService
+    board_stylometry: BoardStylometryService
 
 
 def _resolve_embedder() -> IEmbeddingGatewayPort:
@@ -283,6 +285,12 @@ def build_container(
             embeddings=embedder,
             knowledge_vectors=knowledge_vectors,
             llm=structured_llm,
+            stylometry=(
+                board_stylometry_svc := BoardStylometryService(
+                    questions_repo=q_repo,
+                    role_router=role_router,
+                )
+            ),
         ),
         review_question=ReviewQuestionUseCase(
             questions_repo=q_repo,
@@ -296,6 +304,7 @@ def build_container(
             vault_repo=docs_repo,
             upload_documents=upload_docs_uc,
         ),
+        board_stylometry=board_stylometry_svc,
     )
 
 

@@ -34,6 +34,7 @@ class DualGenerateQuestionsIn(BaseModel):
     banca: str = "FCC"
     count: int = Field(default=1, ge=1, le=10)
     bloom_level: str = "aplicar"
+    methodologies: list[str] | None = None
 
 
 class ReviewableQuestionOut(BaseModel):
@@ -141,6 +142,7 @@ def generate_dual_mode(
             public_notice_id=payload.public_notice_id,
             topic_id=payload.topic_id,
             prompt=payload.prompt,
+            methodologies=payload.methodologies,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
