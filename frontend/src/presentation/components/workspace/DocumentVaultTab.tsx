@@ -60,7 +60,6 @@ export function DocumentVaultTab({
   const [selectedCatsByPair, setSelectedCatsByPair] = useState<Record<string, readonly string[]>>(
     {}
   );
-  const [noticeByPair, setNoticeByPair] = useState<Record<string, string>>({});
   const [inspectingPairIds, setInspectingPairIds] = useState<Record<string, boolean>>({});
   const [batchInspectProgress, setBatchInspectProgress] = useState<{
     readonly completed: number;
@@ -370,10 +369,8 @@ export function DocumentVaultTab({
         try {
           const cats = categoriesByPair[pair.id] ?? pair.inspected_categories ?? [];
           const selected = selectedCatsByPair[pair.id] ?? cats.map((c) => c.name);
-          const noticeId = noticeByPair[pair.id] || notices[0]?.id;
           const res = await vault.extractPair(pair.id, {
             selected_categories: selected,
-            public_notice_id: noticeId,
           });
           totalExtracted += res.extracted_count;
         } catch {
@@ -421,16 +418,14 @@ export function DocumentVaultTab({
     });
     try {
       const selected = selectedCatsByPair[pairId] ?? [];
-      const noticeId = noticeByPair[pairId] || notices[0]?.id;
       const res = await vault.extractPair(pairId, {
         selected_categories: selected,
-        public_notice_id: noticeId,
       });
       await reload();
       onExtracted(res.extracted_count);
       onNotify?.(
         "success",
-        `${res.extracted_count} questão(ões) extraída(s) (${res.labeled_count} rotulada(s) no edital).`
+        `${res.extracted_count} questão(ões) extraída(s) para o banco.`
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Falha na extração seletiva.";
@@ -683,22 +678,6 @@ export function DocumentVaultTab({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {notices.length > 0 && (
-                      <select
-                        aria-label={`Edital de rotulagem para ${pair.id}`}
-                        value={noticeByPair[pair.id] ?? notices[0]?.id ?? ""}
-                        onChange={(e) =>
-                          setNoticeByPair((prev) => ({ ...prev, [pair.id]: e.target.value }))
-                        }
-                        className="rounded-xl bg-white px-3 py-1.5 text-xs ring-1 ring-slate-200"
-                      >
-                        {notices.map((n) => (
-                          <option key={n.id} value={n.id}>
-                            Rotular no Edital: {n.title}
-                          </option>
-                        ))}
-                      </select>
-                    )}
                     <button
                       type="button"
                       disabled={busy || selectedCats.length === 0}
