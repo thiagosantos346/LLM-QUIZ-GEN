@@ -176,3 +176,140 @@ def test_llm_question_topic_classifier_two_stage_subtopics_and_jurisdiction_guar
     assert summary["classifications"]["q-scrum"] == "edital-tcego-eng-1"
     assert summary["classifications"]["q-tcego-legis"] == "edital-tcego-legis-1"
     assert summary["classifications"]["q-trt3-leak"] is None
+
+
+def test_llm_classifier_two_step_discipline_prompt_and_alternatives_sample(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "test_v4.db"
+    notices = SqlitePublicNoticeRepository(db_path)
+    questions = SqliteQuestionRepository(db_path)
+    profiles = SqliteProviderRepository(db_path)
+    routing = SqliteRoleRoutingRepository(db_path)
+    router = RoleBasedLlmRouter(profiles=profiles, routing=routing)
+
+    profiles.save(
+        LlmProfile(
+            id="prof-1",
+            name="Local Test",
+            kind="openai_compatible",
+            base_url="http://localhost:11434/v1",
+            api_key="ollama",
+            model_id="gemma4:e2b",
+            is_active=True,
+        )
+    )
+
+    notices.save(
+        {
+            "id": "edital-adm",
+            "title": "TCE GO - ADM",
+            "raw_text": "Noções de Direito Administrativo\nAtos administrativos; Poderes.",
+            "extracted_nodes": [
+                {
+                    "id": "edital-adm-da",
+                    "title": "Noções de Direito Administrativo",
+                    "children": [
+                        {"id": "edital-adm-da-1", "title": "Atos administrativos"},
+                        {"id": "edital-adm-da-2", "title": "Poderes administrativos"},
+                    ],
+                },
+            ],
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+    )
+
+    alts_port = AlternativeMap.from_mapping(
+        {
+            "A": "Haviam muitas pessoas na sala.",
+            "B": "Fazem dois anos que estuda.",
+            "C": "Devem existir soluções adequadas.",
+        }
+    )
+    alts_da = AlternativeMap.from_mapping(
+        {
+            "A": "É revogável por conveniência e oportunidade.",
+            "B": "Não se submete ao controle judicial de legalidade.",
+        }
+    )
+    questions.save_many(
+        [
+            ExtractedQuestion(
+                uid="q-port",
+                exam_uid="ex-1",
+                original_number=6,
+                metadata=BoardMetadata(board="FCC", year=2018, organ="TRT-14", role="Analista"),
+                associated_text=None,
+                statement=LatexText(
+                    "As exigências quanto à concordância verbal estão plenamente atendidas "
+                    "na frase:"
+                ),
+                alternatives=alts_port,
+            ),
+            ExtractedQuestion(
+                uid="q-da",
+                exam_uid="ex-1",
+                original_number=25,
+                metadata=BoardMetadata(board="FCC", year=2018, organ="TRT-24", role="Analista"),
+                associated_text=None,
+                statement=LatexText("O ato administrativo discricionário"),
+                alternatives=alts_da,
+            ),
+        ]
+    )
+
+    captured_calls: list[dict[str, Any]] = []
+
+    class _CapturingClientFactory:
+        def __init__(self, payloads: list[dict[str, Any]]) -> None:
+            self._payloads = list(payloads)
+            self._idx = 0
+
+        def create(self, profile: LlmProfile) -> Any:
+            _ = profile
+
+            def _create(**kwargs: Any) -> Any:
+                captured_calls.append(kwargs)
+                payload = self._payloads[min(self._idx, len(self._payloads) - 1)]
+                self._idx += 1
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))]
+                )
+
+            return SimpleNamespace(
+                chat=SimpleNamespace(completions=SimpleNamespace(create=_create))
+            )
+
+    factory = _CapturingClientFactory(
+        [
+            {
+                "results": [
+                    {"uid": "q-port", "disciplina": "Língua Portuguesa", "axis": 0},
+                    {"uid": "q-da", "disciplina": "Direito Administrativo", "axis": 1},
+                ]
+            },
+            {
+                "results": [
+                    {"uid": "q-da", "axis": 1},
+                ]
+            },
+        ]
+    )
+    classifier = LlmQuestionTopicClassifier(
+        notices_repo=notices,
+        question_repo=questions,
+        role_router=router,
+        client_factory=factory,  # type: ignore[arg-type]
+    )
+
+    res = classifier.classify_notice("edital-adm", board="FCC", batch_limit=20)
+    assert res["classifications"] == {
+        "q-port": None,
+        "q-da": "edital-adm-da-1",
+    }
+    # Verify Stage 1 prompt enforces 2-step discipline check and includes alternatives_sample
+    assert len(captured_calls) == 2
+    stage1_msgs = captured_calls[0]["messages"]
+    assert "disciplina" in stage1_msgs[0]["content"]
+    assert "alternatives_sample" in stage1_msgs[1]["content"]
+    assert "Haviam muitas pessoas" in stage1_msgs[1]["content"]

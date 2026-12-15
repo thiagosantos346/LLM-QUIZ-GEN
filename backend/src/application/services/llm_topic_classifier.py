@@ -27,7 +27,25 @@ from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleClientFactory
 from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
 
-_LLM_BATCH_SIZE = 10
+_LLM_BATCH_SIZE = 6
+
+
+def _build_question_payload(questions: list[ExtractedQuestion]) -> list[dict[str, str]]:
+    """Builds compact LLM payloads with statement + sample of alternatives for disambiguation."""
+    payload: list[dict[str, str]] = []
+    for q in questions:
+        item: dict[str, str] = {
+            "uid": q.uid,
+            "organ": q.metadata.organ or "Desconhecido",
+            "statement": q.statement.raw[:360],
+        }
+        if q.alternatives.items:
+            parts = [f"{k}) {v.raw[:70]}" for k, v in q.alternatives.items[:3]]
+            sample = " | ".join(parts).strip()
+            if sample:
+                item["alternatives_sample"] = sample[:200]
+        payload.append(item)
+    return payload
 
 
 @dataclass(frozen=True)
@@ -314,42 +332,57 @@ class LlmQuestionTopicClassifier:
         idx_to_id = {idx: ax.id for idx, ax in enumerate(axes_specs, start=1)}
         valid_ids = set(idx_to_id.values())
         axes_lines = "\n".join(
-            f"{idx} = [{ax.scope}] {ax.title} — {ax.description[:320]}"
+            f"{idx} = [{ax.scope}] {ax.title} — {ax.description[:260]}"
             for idx, ax in enumerate(axes_specs, start=1)
         )
-        items_payload = [
-            {
-                "uid": q.uid,
-                "organ": q.metadata.organ or "Desconhecido",
-                "statement": q.statement.raw[:380],
-            }
-            for q in questions
-        ]
+        items_payload = _build_question_payload(questions)
         system_msg = (
-            "Você é um classificador rigoroso de questões de concursos públicos brasileiros.\n"
-            f"Escopo do edital: {jurisdiction.describe_for_prompt()}.\n"
-            "REGRAS OBRIGATÓRIAS:\n"
-            "1. Associe cada questão ao número do eixo correspondente do edital, ou 0 se a "
-            "questão NÃO pertencer a nenhum eixo deste edital.\n"
-            "2. Para eixos marcados [LOCAL_EXCLUSIVO] (ex.: Legislação Institucional, Lei "
-            "Orgânica, Regimento Interno, resoluções/estatutos estaduais), REJEITE (retorne 0) "
-            "qualquer questão que cobre norma interna, código de ética, regimento ou lei estadual "
-            "de OUTRO órgão/estado (ex.: TRT, TJ, TRF, STJ, CNJ, PDPJ-Br, TCE de outro estado).\n"
-            "3. Para [FAMILIA_INSTITUCIONAL] (ex.: Controle Externo geral), aceite questões de "
-            "outros Tribunais de Contas APENAS se cobrarem regras gerais (CF/88, NBASP, auditoria) "
-            "sem citar lei específica de outro estado.\n"
-            'Responda APENAS JSON válido: {"results": [{"uid": "...", "axis": 0}]}.'
+            "Você é um auditor rigoroso de classificação de questões de concursos públicos "
+            "brasileiros.\n"
+            f"Escopo do edital: {jurisdiction.describe_for_prompt()}.\n\n"
+            "PROCEDIMENTO OBRIGATÓRIO EM 2 PASSOS PARA CADA QUESTÃO:\n"
+            "Passo 1 (campo 'disciplina'): Identifique qual é a DISCIPLINA REAL cobrada pela "
+            "questão (ex.: 'Língua Portuguesa', 'Raciocínio Lógico/Matemática', "
+            "'Tecnologia da Informação', 'Direito Administrativo', 'Licitações e Contratos', "
+            "'Direito Constitucional', 'Controle Externo', 'AFO', 'Contabilidade Pública', "
+            "'Administração Pública', 'Administração Geral', 'Administração Estratégica', "
+            "'Comportamento Organizacional', 'Gestão de Pessoas', 'Legislação Institucional').\n"
+            "Passo 2 (campo 'axis'): Compare a 'disciplina' identificada com os eixos numerados "
+            "deste edital:\n"
+            "- Retorne 0 (NENHUM) OBRIGATORIAMENTE se a disciplina real NÃO corresponder "
+            "diretamente a nenhum eixo listado. Exemplos:\n"
+            "  * Gramática, concordância, vírgulas, crase, voz ativa/passiva, reescrita ou "
+            "interpretação de texto = 'Língua Portuguesa' -> retorne 0 se não houver eixo de "
+            "Língua Portuguesa.\n"
+            "  * Programação, redes, WiFi, bancos de dados, IA, Copilot, engenharia de software = "
+            "'Tecnologia da Informação' -> retorne 0 se não houver eixo de TI.\n"
+            "  * Lógica proposicional, argumentos dedutivos, matemática = "
+            "'Raciocínio Lógico/Matemática' -> retorne 0 se não houver eixo de Matemática/RLM.\n"
+            "  * Direito Administrativo geral, Direito Constitucional, AFO, Administração Pública "
+            "ou Gestão de Pessoas NÃO são 'Legislação Institucional' nem 'Governança de TI' -> "
+            "retorne 0 se o edital não tiver o eixo específico correspondente.\n"
+            "  * NUNCA chute o eixo 1 nem force uma questão em um eixo apenas 'parecido'.\n"
+            "- Para [LOCAL_EXCLUSIVO], retorne 0 se cobrar norma interna, regimento, estatuto ou "
+            "lei estadual de OUTRO órgão/estado (TRT, TJ, TRF, STJ, CNJ, TCE de outro estado) OU "
+            "se cobrar apenas doutrina geral de Direito Administrativo sem citar a legislação "
+            "específica do órgão.\n"
+            "- Para [FAMILIA_INSTITUCIONAL], aceite outros Tribunais de Contas APENAS se cobrarem "
+            "regras gerais (CF/88, NBASP/ISSAI, auditoria) sem lei específica de outro estado.\n\n"
+            'Responda APENAS JSON válido: '
+            '{"results": [{"uid": "...", "disciplina": "...", "axis": 0}]}.'
         )
         user_msg = (
             f"Edital: {notice_title}\n"
-            f"0 = NENHUM (fora deste edital ou jurisdição incompatível)\n{axes_lines}\n\n"
-            f"Questões:\n{json.dumps(items_payload, ensure_ascii=False)}"
+            "EIXOS PERMITIDOS:\n"
+            "0 = NENHUM (disciplina ausente neste edital ou jurisdição incompatível)\n"
+            f"{axes_lines}\n\n"
+            f"Questões para classificar:\n{json.dumps(items_payload, ensure_ascii=False)}"
         )
         parsed = self._gateway.complete_json(
             profile=profile,
             system_prompt=system_msg,
             user_prompt=user_msg,
-            max_tokens=1000,
+            max_tokens=1200,
         )
         return self._resolve_classification_payload(parsed, questions, idx_to_id, valid_ids)
 
@@ -377,31 +410,38 @@ class LlmQuestionTopicClassifier:
 
         for aid, ax_qs in by_axis.items():
             ax = axis_by_id[aid]
+            has_local = ax.scope == "LOCAL_EXCLUSIVO" or any(
+                c.scope == "LOCAL_EXCLUSIVO" for c in ax.children
+            )
             idx_to_sub = {idx: sub.id for idx, sub in enumerate(ax.children, start=1)}
             valid_sub_ids = set(idx_to_sub.values())
             sub_lines = "\n".join(
                 f"{idx} = [{sub.scope}] {sub.title}"
                 for idx, sub in enumerate(ax.children, start=1)
             )
-            items_payload = [
-                {
-                    "uid": q.uid,
-                    "organ": q.metadata.organ or "Desconhecido",
-                    "statement": q.statement.raw[:380],
-                }
-                for q in ax_qs
-            ]
+            items_payload = _build_question_payload(ax_qs)
+            if has_local:
+                rule_zero = (
+                    "Escolha o número do SUBTÓPICO mais específico que corresponde diretamente ao "
+                    "assunto da questão, ou 0 se a questão cobrar norma/lei de outro órgão/estado "
+                    "ou doutrina geral sem relação com os subtópicos [LOCAL_EXCLUSIVO] abaixo.\n"
+                )
+                sub_header = f"0 = NENHUM (fora do escopo/jurisdição deste eixo)\n{sub_lines}"
+            else:
+                rule_zero = (
+                    "Escolha SEMPRE o número (1 a N) do SUBTÓPICO mais específico que melhor "
+                    "corresponde ao assunto principal da questão dentro deste eixo.\n"
+                )
+                sub_header = sub_lines
             system_msg = (
                 "Você é um classificador de subtópicos de edital de concurso público.\n"
                 f"Edital: {notice_title} ({jurisdiction.describe_for_prompt()}).\n"
                 f"Eixo selecionado: {ax.title}.\n"
-                "Escolha o número do SUBTÓPICO mais específico que corresponde diretamente ao "
-                "assunto da questão, ou 0 se a questão cobrar norma/lei de outro órgão/estado "
-                "incompatível com os subtópicos [LOCAL_EXCLUSIVO] abaixo.\n"
-                'Responda APENAS JSON válido: {"results": [{"uid": "...", "axis": 0}]}.'
+                f"{rule_zero}"
+                'Responda APENAS JSON válido: {"results": [{"uid": "...", "axis": 1}]}.'
             )
             user_msg = (
-                f"0 = NENHUM (fora do escopo/jurisdição deste eixo)\n{sub_lines}\n\n"
+                f"{sub_header}\n\n"
                 f"Questões:\n{json.dumps(items_payload, ensure_ascii=False)}"
             )
             parsed = self._gateway.complete_json(
@@ -414,7 +454,12 @@ class LlmQuestionTopicClassifier:
                 parsed, ax_qs, idx_to_sub, valid_sub_ids
             )
             for uid, sub_id in sub_map.items():
-                final_map[uid] = sub_id
+                if sub_id is not None:
+                    final_map[uid] = sub_id
+                elif has_local:
+                    final_map[uid] = None
+                else:
+                    final_map[uid] = aid
         return final_map
 
     @staticmethod
