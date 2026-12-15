@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.application.services.llm_syllabus_structurer import LlmSyllabusStructurerService
@@ -69,20 +72,53 @@ def delete_public_notice(
     container.notices_repo.delete(notice_id)
 
 
-@router.post("/api/v1/public-notices/{notice_id}/restructure")
+@router.post("/api/v1/public-notices/{notice_id}/restructure", response_model=None)
 def restructure_public_notice(
     notice_id: str,
+    stream: bool = False,
     container: ServiceContainer = Depends(get_container),
-) -> dict[str, Any]:
+) -> dict[str, Any] | StreamingResponse:
     existing = container.notices_repo.get_by_id(notice_id)
     if existing is None:
         raise HTTPException(status_code=404, detail=f"Edital '{notice_id}' não encontrado.")
 
     structurer = LlmSyllabusStructurerService(role_router=container.role_router)
+    notice_title = str(existing.get("title", ""))
+    raw_text = str(existing.get("raw_text", "") or "")
+
+    if stream:
+        def _ndjson_stream() -> Iterator[str]:
+            for event in structurer.iter_structure_syllabus(
+                notice_id=notice_id,
+                notice_title=notice_title,
+                raw_text=raw_text,
+            ):
+                if event.get("event") == "result":
+                    nodes = list(event.get("nodes") or [])
+                    method_used = str(event.get("method_used") or "deterministic")
+                    updated = container.notices_repo.save({**existing, "extracted_nodes": nodes})
+                    container.notices_repo.clear_classifications(notice_id)
+                    done_payload = {
+                        "event": "done",
+                        "current": event.get("current", len(nodes)),
+                        "total": event.get("total", len(nodes)),
+                        "percent": 100,
+                        "stage": "Estruturação concluída",
+                        "notice": updated,
+                        "method_used": method_used,
+                        "block_count": len(nodes),
+                        "subtopic_count": sum(len(n.get("children") or []) for n in nodes),
+                    }
+                    yield json.dumps(done_payload, ensure_ascii=False) + "\n"
+                else:
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+
+        return StreamingResponse(_ndjson_stream(), media_type="application/x-ndjson")
+
     nodes, method_used = structurer.structure_syllabus(
         notice_id=notice_id,
-        notice_title=str(existing.get("title", "")),
-        raw_text=str(existing.get("raw_text", "") or ""),
+        notice_title=notice_title,
+        raw_text=raw_text,
     )
     updated = container.notices_repo.save(
         {

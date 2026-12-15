@@ -24,24 +24,76 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [restructuringId, setRestructuringId] = useState<string | null>(null);
+  const [restructureProgress, setRestructureProgress] = useState<{
+    percent: number;
+    stage: string;
+    current: number;
+    total: number;
+  } | null>(null);
 
-  const restructureWithAi = async (noticeId: string) => {
-    setError(null);
+  const streamRestructure = async (noticeId: string, throwOnError: boolean) => {
     setRestructuringId(noticeId);
+    setRestructureProgress({
+      percent: 0,
+      stage: "Iniciando estruturação com IA…",
+      current: 0,
+      total: 0,
+    });
     try {
-      const resp = await fetch(`/api/v1/public-notices/${encodeURIComponent(noticeId)}/restructure`, {
-        method: "POST",
-      });
+      const resp = await fetch(
+        `/api/v1/public-notices/${encodeURIComponent(noticeId)}/restructure?stream=true`,
+        { method: "POST" }
+      );
       if (!resp.ok) {
         const body = (await resp.json().catch(() => ({}))) as { detail?: string };
         throw new Error(body.detail ?? `Erro HTTP ${resp.status}`);
       }
+      const reader = resp.body?.getReader();
+      if (reader) {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const evt = JSON.parse(trimmed) as {
+                percent?: number;
+                stage?: string;
+                current?: number;
+                total?: number;
+              };
+              setRestructureProgress({
+                percent: Math.min(100, Math.max(0, Number(evt.percent ?? 0))),
+                stage: evt.stage ?? "Estruturando com IA…",
+                current: Number(evt.current ?? 0),
+                total: Number(evt.total ?? 0),
+              });
+            } catch {
+              // ignore malformed partial chunk
+            }
+          }
+        }
+      }
       onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Falha ao reestruturar edital com IA.");
+      if (throwOnError) {
+        setError(err instanceof Error ? err.message : "Falha ao reestruturar edital com IA.");
+      }
     } finally {
       setRestructuringId(null);
+      setRestructureProgress(null);
     }
+  };
+
+  const restructureWithAi = async (noticeId: string) => {
+    setError(null);
+    await streamRestructure(noticeId, true);
   };
 
   const previewNodes = useMemo(
@@ -57,10 +109,8 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
     setBusy(true);
     try {
       const created = await registerNotice.execute({ title, rawText });
-      // Best-effort semantic restructuring via active LLM (keeps parenthesis-safe fallback if offline)
-      await fetch(`/api/v1/public-notices/${encodeURIComponent(created.id)}/restructure`, {
-        method: "POST",
-      }).catch(() => undefined);
+      // Best-effort live streaming semantic restructuring via active LLM
+      await streamRestructure(created.id, false);
       setTitle("");
       setRawText("");
       setInspectedId(created.id);
@@ -102,6 +152,35 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="space-y-4">
             <h3 className="font-display text-sm font-bold text-slate-800">Editais Cadastrados</h3>
+            {restructureProgress && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="space-y-1.5 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-semibold text-indigo-900">
+                    {restructureProgress.stage}
+                  </span>
+                  <span className="shrink-0 font-mono font-bold text-indigo-700">
+                    {restructureProgress.percent}%
+                  </span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label="Progresso da estruturação do edital com IA"
+                  aria-valuenow={restructureProgress.percent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-2 w-full overflow-hidden rounded-full bg-indigo-100"
+                >
+                  <div
+                    className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+                    style={{ width: `${restructureProgress.percent}%` }}
+                  />
+                </div>
+              </div>
+            )}
             <ul aria-label="Lista de editais" className="space-y-2">
               {notices.map((n) => (
                 <li
@@ -120,12 +199,14 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
                   </button>
                   <button
                     type="button"
-                    disabled={restructuringId === n.id}
+                    disabled={restructuringId !== null}
                     onClick={() => void restructureWithAi(n.id)}
                     title="Reorganizar subtópicos tematicamente com IA (sem quebras de regex)"
                     className="rounded-full bg-white px-3 py-1 text-xs font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50 disabled:opacity-50"
                   >
-                    {restructuringId === n.id ? "Estruturando…" : "Estruturar IA"}
+                    {restructuringId === n.id
+                      ? `Estruturando ${restructureProgress?.percent ?? 0}%`
+                      : "Estruturar IA"}
                   </button>
                   <button
                     type="button"

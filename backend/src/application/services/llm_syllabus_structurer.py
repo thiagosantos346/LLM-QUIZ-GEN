@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterator
 from typing import Any
 
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
@@ -175,27 +176,66 @@ class LlmSyllabusStructurerService:
                 return profile
         return None
 
-    def structure_syllabus(
+    def iter_structure_syllabus(
         self,
         *,
         notice_id: str,
         notice_title: str,
         raw_text: str,
-    ) -> tuple[list[dict[str, Any]], str]:
-        """Returns `(extracted_nodes, method_used)` where method is model_id or 'deterministic'."""
+    ) -> Iterator[dict[str, Any]]:
+        """
+        Yields live progress events (`event='progress'`) per discipline and a final
+        `event='result'` event containing `(nodes, method_used)`.
+        """
         blocks = parse_raw_syllabus_blocks(raw_text)
-        if not blocks:
-            return [], "deterministic"
+        total = len(blocks)
+        if total == 0:
+            yield {
+                "event": "result",
+                "current": 0,
+                "total": 0,
+                "percent": 100,
+                "stage": "Concluído",
+                "nodes": [],
+                "method_used": "deterministic",
+            }
+            return
 
         profile = self._resolve_profile()
         if profile is None:
-            return build_deterministic_syllabus_nodes(raw_text, notice_id), "deterministic"
+            nodes = build_deterministic_syllabus_nodes(raw_text, notice_id)
+            yield {
+                "event": "result",
+                "current": total,
+                "total": total,
+                "percent": 100,
+                "stage": "Concluído (modo offline)",
+                "nodes": nodes,
+                "method_used": "deterministic",
+            }
+            return
+
+        yield {
+            "event": "progress",
+            "current": 0,
+            "total": total,
+            "percent": 0,
+            "stage": f"Preparando estruturação com {profile.model_id} (0/{total})…",
+        }
 
         used_ids: dict[str, int] = {}
-        nodes: list[dict[str, Any]] = []
+        nodes_out: list[dict[str, Any]] = []
         used_llm = False
 
-        for disc_title, body_text in blocks:
+        for idx, (disc_title, body_text) in enumerate(blocks, start=1):
+            start_pct = int(((idx - 1) / total) * 100)
+            yield {
+                "event": "progress",
+                "current": idx - 1,
+                "total": total,
+                "percent": start_pct,
+                "stage": f"Estruturando: {disc_title} ({idx}/{total})…",
+            }
             base = f"{notice_id}-{_slug(disc_title)}"
             cnt = used_ids.get(base, 0)
             used_ids[base] = cnt + 1
@@ -216,13 +256,50 @@ class LlmSyllabusStructurerService:
                 subtopics = _split_top_level(body_text)
 
             children = [
-                {"id": f"{block_id}-{idx}", "title": sub, "children": []}
-                for idx, sub in enumerate(subtopics, start=1)
+                {"id": f"{block_id}-{sub_idx}", "title": sub, "children": []}
+                for sub_idx, sub in enumerate(subtopics, start=1)
             ]
-            nodes.append({"id": block_id, "title": disc_title, "children": children})
+            nodes_out.append({"id": block_id, "title": disc_title, "children": children})
+
+            done_pct = int((idx / total) * 100)
+            yield {
+                "event": "progress",
+                "current": idx,
+                "total": total,
+                "percent": done_pct,
+                "stage": f"Concluído: {disc_title} ({idx}/{total})",
+            }
 
         method = profile.model_id if used_llm else "deterministic"
-        return nodes, method
+        yield {
+            "event": "result",
+            "current": total,
+            "total": total,
+            "percent": 100,
+            "stage": "Estruturação concluída",
+            "nodes": nodes_out,
+            "method_used": method,
+        }
+
+    def structure_syllabus(
+        self,
+        *,
+        notice_id: str,
+        notice_title: str,
+        raw_text: str,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Returns `(extracted_nodes, method_used)` where method is model_id or 'deterministic'."""
+        final_nodes: list[dict[str, Any]] = []
+        final_method = "deterministic"
+        for event in self.iter_structure_syllabus(
+            notice_id=notice_id,
+            notice_title=notice_title,
+            raw_text=raw_text,
+        ):
+            if event.get("event") == "result":
+                final_nodes = list(event.get("nodes") or [])
+                final_method = str(event.get("method_used") or "deterministic")
+        return final_nodes, final_method
 
     def _structure_discipline_with_llm(
         self,

@@ -122,3 +122,16 @@ def test_llm_syllabus_structurer_groups_into_clean_thematic_modules(tmp_path: Pa
     assert len(nodes) == 1
     assert nodes[0]["title"] == "Língua Portuguesa"
     assert [c["title"] for c in nodes[0]["children"]] == expected
+
+    events = list(
+        svc.iter_structure_syllabus(
+            notice_id="edital-geral",
+            notice_title="TCE GO - GERAL",
+            raw_text=_TCE_GO_PORTUGUES_RAW,
+        )
+    )
+    percents = [e["percent"] for e in events]
+    assert percents[0] == 0
+    assert percents[-1] == 100
+    assert events[-1]["event"] == "result"
+    assert any("Língua Portuguesa" in str(e.get("stage", "")) for e in events)
