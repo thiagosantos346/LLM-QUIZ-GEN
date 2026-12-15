@@ -8,6 +8,7 @@ import type { BloomLevel, ExamQuestion, PublicNotice, SyllabusNode } from "@/dom
 import type { ReviewableQuestionDto } from "@/infrastructure";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
+import { OperationProgressBar } from "../shared/OperationProgressBar";
 import { ReviewDeskPanel } from "./ReviewDeskPanel";
 
 const BOARDS: readonly BoardId[] = ["FCC", "FGV", "CEBRASPE", "VERBENA", "ENEM"];
@@ -60,6 +61,7 @@ export function GeneratorTab({
   const [topicId, setTopicId] = useState<string>(selectedTopicIds[0] ?? "");
   const [customPrompt, setCustomPrompt] = useState("");
   const [busy, setBusy] = useState(false);
+  const [generationStage, setGenerationStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<readonly ExamQuestion[]>([]);
   const [pendingItems, setPendingItems] = useState<readonly ReviewableQuestionDto[]>([]);
@@ -87,6 +89,11 @@ export function GeneratorTab({
   const run = async () => {
     setBusy(true);
     setError(null);
+    setGenerationStage(
+      mode === "CUSTOM_PROMPT"
+        ? `Gerando ${quantity} questão(ões) no estilo ${board} via IA…`
+        : `Gerando ${quantity} questão(ões) do edital (${board}) com auditoria IA…`
+    );
     try {
       if (mode === "CUSTOM_PROMPT") {
         if (!customPrompt.trim()) {
@@ -113,6 +120,7 @@ export function GeneratorTab({
           });
           setPendingItems((prev) => [...generated, ...prev]);
         }
+        setGenerationStage("Sincronizando e validando questões geradas…");
         const out = await generate.execute({
           board,
           topicIds: selectedTopicIds,
@@ -126,6 +134,7 @@ export function GeneratorTab({
       setError(e instanceof Error ? e.message : "Falha ao gerar questões.");
     } finally {
       setBusy(false);
+      setGenerationStage(null);
     }
   };
 
@@ -317,7 +326,7 @@ export function GeneratorTab({
           </ul>
         </div>
 
-        <div>
+        <div className="space-y-3">
           <button
             type="button"
             onClick={() => void run()}
@@ -326,6 +335,13 @@ export function GeneratorTab({
           >
             <MaterialIcon name="auto_awesome" /> {busy ? "Gerando…" : "Gerar Questões"}
           </button>
+          {busy && generationStage && (
+            <OperationProgressBar
+              label={generationStage}
+              detail={`Banca ${strategy.displayName} · Nível Bloom: ${bloom} · Blind Solver automático`}
+              expectedSeconds={25}
+            />
+          )}
           {error && (
             <p role="alert" className="mt-2 text-sm text-red-600">
               {error}

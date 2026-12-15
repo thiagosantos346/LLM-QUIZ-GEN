@@ -14,6 +14,7 @@ import type {
 } from "@/infrastructure";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
+import { OperationProgressBar, type ProgressTone } from "../shared/OperationProgressBar";
 
 type VaultSubTab = "pairs" | "orphan_exams" | "orphan_keys";
 
@@ -42,6 +43,12 @@ export function DocumentVaultTab({
     all_documents: [],
   });
   const [busy, setBusy] = useState(false);
+  const [activeOp, setActiveOp] = useState<{
+    readonly label: string;
+    readonly detail?: string;
+    readonly tone?: ProgressTone;
+    readonly expectedSeconds?: number;
+  } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<UploadPoolProgress | null>(null);
   const [uploadFailures, setUploadFailures] = useState<readonly UploadPoolFailure[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -138,6 +145,12 @@ export function DocumentVaultTab({
   const handleAutoMatch = async () => {
     setBusy(true);
     setError(null);
+    setActiveOp({
+      label: "Auto-pareando provas e gabaritos com IA…",
+      detail: `${data.orphan_exams.length} prova(s) e ${data.orphan_answer_keys.length} gabarito(s) em análise`,
+      tone: "emerald",
+      expectedSeconds: 15,
+    });
     try {
       const report = await vault.autoMatch();
       await reload();
@@ -152,6 +165,7 @@ export function DocumentVaultTab({
       onNotify?.("error", msg);
     } finally {
       setBusy(false);
+      setActiveOp(null);
     }
   };
 
@@ -160,6 +174,12 @@ export function DocumentVaultTab({
     if (!file) return;
     setBusy(true);
     setError(null);
+    setActiveOp({
+      label: "Substituindo PDF no Cofre…",
+      detail: `${doc.filename} → ${file.name}`,
+      tone: "indigo",
+      expectedSeconds: 8,
+    });
     try {
       await vault.replaceDocument(doc.id, file);
       await reload();
@@ -170,6 +190,7 @@ export function DocumentVaultTab({
       onNotify?.("error", msg);
     } finally {
       setBusy(false);
+      setActiveOp(null);
     }
   };
 
@@ -212,8 +233,17 @@ export function DocumentVaultTab({
   };
 
   const handleInspectCategories = async (pairId: string, force = false) => {
+    const pair = data.pairs.find((p) => p.id === pairId);
     setInspectingPairIds((prev) => ({ ...prev, [pairId]: true }));
     setError(null);
+    setActiveOp({
+      label: force
+        ? "Refazendo inspeção de categorias da prova…"
+        : "Inspecionando categorias da prova…",
+      detail: pair?.exam_document?.filename ?? pairId,
+      tone: "indigo",
+      expectedSeconds: 12,
+    });
     try {
       const cats = await vault.inspectCategories(pairId, { force });
       setCategoriesByPair((prev) => ({ ...prev, [pairId]: cats }));
@@ -232,6 +262,7 @@ export function DocumentVaultTab({
         delete next[pairId];
         return next;
       });
+      setActiveOp(null);
     }
   };
 
@@ -378,8 +409,15 @@ export function DocumentVaultTab({
   };
 
   const handleExtractPair = async (pairId: string) => {
+    const pair = data.pairs.find((p) => p.id === pairId);
     setBusy(true);
     setError(null);
+    setActiveOp({
+      label: "Extraindo questões, imagens e gabarito do par…",
+      detail: pair?.exam_document?.filename ?? pairId,
+      tone: "emerald",
+      expectedSeconds: 25,
+    });
     try {
       const selected = selectedCatsByPair[pairId] ?? [];
       const noticeId = noticeByPair[pairId] || notices[0]?.id;
@@ -399,6 +437,7 @@ export function DocumentVaultTab({
       onNotify?.("error", msg);
     } finally {
       setBusy(false);
+      setActiveOp(null);
     }
   };
 
@@ -452,6 +491,15 @@ export function DocumentVaultTab({
           )}
         </div>
       </div>
+
+      {activeOp && !uploadProgress && !batchInspectProgress && (
+        <OperationProgressBar
+          label={activeOp.label}
+          detail={activeOp.detail}
+          tone={activeOp.tone}
+          expectedSeconds={activeOp.expectedSeconds}
+        />
+      )}
 
       {uploadProgress && (
         <div className="space-y-1.5 rounded-2xl bg-indigo-50 p-3 text-xs ring-1 ring-indigo-200">
@@ -756,7 +804,11 @@ export function DocumentVaultTab({
                     </div>
                     <div
                       role="progressbar"
-                      aria-label="Progresso da inspeção de categorias"
+                      aria-label={
+                        batchInspectProgress.mode === "extract"
+                          ? "Progresso da extração de questões"
+                          : "Progresso da inspeção de categorias"
+                      }
                       aria-valuenow={batchInspectProgress.percent}
                       aria-valuemin={0}
                       aria-valuemax={100}

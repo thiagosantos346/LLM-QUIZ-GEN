@@ -6,6 +6,7 @@ import { useRef, useState, type DragEvent } from "react";
 import type { QuestionStatus, SyllabusNode } from "@/domain";
 import type { BatchIngestionReportDto, BatchJobStatusDto } from "@/infrastructure";
 import { MaterialIcon } from "../shared/MaterialIcon";
+import { OperationProgressBar } from "../shared/OperationProgressBar";
 import { SyllabusTree } from "./SyllabusTree";
 
 export interface SourceFilters {
@@ -129,6 +130,14 @@ export function SourcesPanel(p: SourcesPanelProps) {
             Seleção múltipla ou arraste e solte
           </span>
         </label>
+        {busy && !progress && (
+          <div className="mt-2">
+            <OperationProgressBar
+              label="Enviando PDFs e iniciando extração em lote…"
+              expectedSeconds={10}
+            />
+          </div>
+        )}
         {busy && progress && (
           <div className="mt-2 space-y-1 rounded-xl bg-indigo-50 p-2.5 text-xs">
             <div className="flex items-center justify-between font-medium text-indigo-800">

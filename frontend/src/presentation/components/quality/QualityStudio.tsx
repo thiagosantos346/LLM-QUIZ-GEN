@@ -7,6 +7,7 @@ import type { AlternativeLetter, ExamQuestion } from "@/domain";
 import { useServices } from "../../composition/services";
 import { useAsyncData } from "../../hooks/useAsyncData";
 import { MaterialIcon } from "../shared/MaterialIcon";
+import { OperationProgressBar } from "../shared/OperationProgressBar";
 import { RichContent } from "../shared/RichContent";
 
 export interface QualityStudioProps {
@@ -23,12 +24,21 @@ export function QualityStudio({ questionId, onQuestionUpdated }: QualityStudioPr
     return { question, audit: await audit.execute(questionId) };
   }, [questionId, audit, questions]);
   const { data, loading, reload } = useAsyncData(load);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<"regenerate" | "approve" | null>(null);
+  const busy = busyAction !== null;
 
   if (!questionId) {
     return <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">Selecione “Auditar” em uma questão para inspecionar a qualidade do item.</p>;
   }
-  if (loading || !data) return <p role="status" className="text-sm text-slate-500">Auditando item…</p>;
+  if (loading || !data) {
+    return (
+      <OperationProgressBar
+        label="Auditando item…"
+        detail="Executando Blind Solver, verificação de viés de comprimento e análise de distratores"
+        expectedSeconds={15}
+      />
+    );
+  }
 
   const { question, audit: a } = data;
   const metrics = question.alternatives.lengthMetrics();
@@ -37,24 +47,24 @@ export function QualityStudio({ questionId, onQuestionUpdated }: QualityStudioPr
   const canApprove = question.origin === "generated" && question.status !== "approved" && a.approved;
 
   const regenerate = async () => {
-    setBusy(true);
+    setBusyAction("regenerate");
     try {
       const out = await audit.regenerateWeakDistractors(question.id);
       onQuestionUpdated(out.question);
       reload();
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const approveToBank = async () => {
-    setBusy(true);
+    setBusyAction("approve");
     try {
       const updated = await approve.execute(question.id);
       onQuestionUpdated(updated);
       reload();
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -127,6 +137,20 @@ export function QualityStudio({ questionId, onQuestionUpdated }: QualityStudioPr
       </section>
 
       <div className="space-y-2">
+        {busyAction === "regenerate" && (
+          <OperationProgressBar
+            label="Regenerando distratores fracos com IA…"
+            detail="Rebalanceando alternativas e reexecutando Blind Solver"
+            expectedSeconds={18}
+          />
+        )}
+        {busyAction === "approve" && (
+          <OperationProgressBar
+            label="Aprovando questão para o Banco de Simulados…"
+            tone="emerald"
+            expectedSeconds={4}
+          />
+        )}
         <button type="button" onClick={() => void regenerate()} disabled={!canRegenerate || busy}
           className="flex w-full items-center justify-center gap-2 rounded-full bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
           <MaterialIcon name="autorenew" /> {busy ? "Regenerando…" : "Regenerar distratores fracos"}

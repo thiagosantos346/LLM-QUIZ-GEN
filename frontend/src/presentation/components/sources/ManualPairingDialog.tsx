@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 import type { BatchIngestionReportDto, OrphanKeyDto } from "@/infrastructure";
+import { OperationProgressBar } from "../shared/OperationProgressBar";
 
 export interface ManualPairingDialogProps {
   readonly unmatchedExams: BatchIngestionReportDto["unmatched_exams"];
@@ -126,6 +127,13 @@ export function ManualPairingDialog({
                 className="w-full rounded-xl bg-slate-50 p-3 text-xs ring-1 ring-slate-200"
               />
             </div>
+
+            {busy && (
+              <OperationProgressBar
+                label="Aplicando gabarito e atualizando questões…"
+                expectedSeconds={6}
+              />
+            )}
 
             {feedback && (
               <p role="status" className="rounded-xl bg-indigo-50 px-3 py-2 text-xs text-indigo-800">

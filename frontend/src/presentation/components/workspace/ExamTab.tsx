@@ -15,6 +15,7 @@ import {
 import { useServices } from "../../composition/services";
 import { useAsyncData } from "../../hooks/useAsyncData";
 import { MaterialIcon } from "../shared/MaterialIcon";
+import { OperationProgressBar } from "../shared/OperationProgressBar";
 import { RichContent } from "../shared/RichContent";
 
 const fmt = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
@@ -1175,6 +1176,17 @@ export function ExamTab({
         >
           <MaterialIcon name="play_arrow" /> {starting ? "Preparando…" : "Iniciar Simulado (Modo Foco)"}
         </button>
+        {starting && (
+          <OperationProgressBar
+            label="Montando simulado e selecionando questões…"
+            detail={
+              selectionMode === "syllabus_text"
+                ? "Analisando aderência ao texto do edital informado"
+                : `${questionCount} questão(ões) · ${selectedNotice?.title ?? "Estudo Livre"}`
+            }
+            expectedSeconds={6}
+          />
+        )}
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
       </section>
     </div>
