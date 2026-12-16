@@ -283,11 +283,11 @@ export function ExamDiscoveryPanel({
     }
   };
 
-  const handleManualUploadForExam = async (slug: string, fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+  const handleManualUploadForExam = async (slug: string, files: readonly File[]) => {
+    if (files.length === 0) return;
     setImportingSlug(slug);
     try {
-      const uploaded = await vault.uploadDocuments(Array.from(fileList));
+      const uploaded = await vault.uploadDocuments(files);
       let detail = "";
       let paired = false;
 
@@ -874,29 +874,39 @@ export function ExamDiscoveryPanel({
                           {openedSlugs[exam.slug] ? "1. Aberta na PCI ✓" : "1. Baixar na PCI"}
                         </a>
                         <label
-                          className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                          className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                             isImporting || importingSlug !== null
                               ? "pointer-events-none opacity-50"
                               : ""
                           } ${
-                            openedSlugs[exam.slug]
-                              ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                              : "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-100"
+                            fb?.paired
+                              ? "bg-emerald-100 text-emerald-900 ring-1 ring-emerald-300 hover:bg-emerald-200"
+                              : openedSlugs[exam.slug]
+                                ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                                : "bg-emerald-50 text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-100"
                           }`}
                         >
-                          <MaterialIcon name="upload_file" className="text-sm" />
+                          <MaterialIcon
+                            name={fb?.paired ? "check_circle" : "upload_file"}
+                            className="text-sm"
+                          />
                           <span>
-                            {isImporting ? "Enviando…" : "2. Enviar PDFs ao Cofre"}
+                            {isImporting
+                              ? "Enviando e pareando…"
+                              : fb?.paired
+                                ? "2. Pareado no Cofre ✓"
+                                : "2. Enviar PDFs ao Cofre"}
                           </span>
                           <input
                             type="file"
                             multiple
                             accept="application/pdf,.pdf"
                             disabled={isImporting || importingSlug !== null}
-                            className="sr-only"
+                            className="hidden"
                             onChange={(e) => {
-                              void handleManualUploadForExam(exam.slug, e.target.files);
+                              const picked = Array.from(e.target.files ?? []);
                               e.currentTarget.value = "";
+                              void handleManualUploadForExam(exam.slug, picked);
                             }}
                           />
                         </label>

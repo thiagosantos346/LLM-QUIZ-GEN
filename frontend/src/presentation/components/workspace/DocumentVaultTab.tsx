@@ -458,7 +458,7 @@ export function DocumentVaultTab({
               multiple
               accept="application/pdf,.pdf"
               aria-label="Enviar PDFs ao Cofre"
-              className="sr-only"
+              className="hidden"
               onChange={(e) => {
                 void handleUpload(e.target.files);
                 e.currentTarget.value = "";
@@ -894,7 +894,7 @@ export function DocumentVaultTab({
                     <input
                       type="file"
                       accept="application/pdf,.pdf"
-                      className="sr-only"
+                      className="hidden"
                       onChange={(e) => void handleReplace(doc, e.target.files)}
                     />
                   </label>
@@ -937,7 +937,7 @@ export function DocumentVaultTab({
                     <input
                       type="file"
                       accept="application/pdf,.pdf"
-                      className="sr-only"
+                      className="hidden"
                       onChange={(e) => void handleReplace(doc, e.target.files)}
                     />
                   </label>
@@ -961,7 +961,10 @@ export function DocumentVaultTab({
           onImported={async () => {
             await reload();
           }}
-          onGoToPairs={() => setSubTab("pairs")}
+          onGoToPairs={() => {
+            setSubTab("pairs");
+            document.getElementById("panel-vault")?.scrollTo({ top: 0, behavior: "smooth" });
+          }}
           onNotify={onNotify}
         />
       </div>

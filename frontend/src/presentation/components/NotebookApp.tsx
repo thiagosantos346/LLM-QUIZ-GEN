@@ -379,7 +379,7 @@ function Notebook({ title }: { title: string }) {
               ))}
             </div>
           )}
-          <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} className="relative min-h-0 flex-1 overflow-y-auto p-4">
             {tab === "exam" &&
               (showOnboarding ? (
                 <OnboardingEmptyState
