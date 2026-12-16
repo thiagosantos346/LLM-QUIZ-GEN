@@ -2,13 +2,23 @@
 
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PublicNotice } from "@/domain";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { OperationProgressBar } from "../shared/OperationProgressBar";
 
 type DiscoveryMode = "fill_gaps" | "enrich" | "custom";
+
+type GapStatusFilter = "ALL" | "GAP" | "LOW";
+
+interface GapAxisGroup {
+  readonly axisTitle: string;
+  readonly totalInAxis: number;
+  readonly gapCount: number;
+  readonly lowCount: number;
+  readonly items: readonly TopicGapDto[];
+}
 
 interface TopicGapDto {
   readonly topic_id: string;
@@ -77,6 +87,9 @@ export function ExamDiscoveryPanel({
 
   const [gapReport, setGapReport] = useState<NoticeGapReportDto | null>(null);
   const [loadingGaps, setLoadingGaps] = useState(false);
+  const [gapFilter, setGapFilter] = useState<GapStatusFilter>("ALL");
+  const [gapSearch, setGapSearch] = useState("");
+  const [collapsedAxes, setCollapsedAxes] = useState<Record<string, boolean>>({});
 
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<{
@@ -122,6 +135,9 @@ export function ExamDiscoveryPanel({
 
   useEffect(() => {
     setSelectedTopicIds([]);
+    setGapFilter("ALL");
+    setGapSearch("");
+    setCollapsedAxes({});
     setResult(null);
     void loadGaps(noticeId);
   }, [noticeId, loadGaps]);
@@ -136,6 +152,23 @@ export function ExamDiscoveryPanel({
     setSelectedTopicIds((prev) =>
       prev.includes(topicId) ? prev.filter((id) => id !== topicId) : [...prev, topicId]
     );
+  };
+
+  const toggleAxisGroup = (group: GapAxisGroup) => {
+    const ids = group.items.map((t) => t.topic_id);
+    setSelectedTopicIds((prev) => {
+      const allSelected = ids.every((id) => prev.includes(id));
+      if (allSelected) {
+        return prev.filter((id) => !ids.includes(id));
+      }
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return Array.from(next);
+    });
+  };
+
+  const toggleAxisCollapse = (axisTitle: string) => {
+    setCollapsedAxes((prev) => ({ ...prev, [axisTitle]: !prev[axisTitle] }));
   };
 
   const handleSearch = async () => {
@@ -253,6 +286,68 @@ export function ExamDiscoveryPanel({
     }
   };
 
+  const gapTopics = useMemo(
+    () => (gapReport?.topics ?? []).filter((t) => t.status !== "COVERED"),
+    [gapReport]
+  );
+
+  const groupedGaps = useMemo<readonly GapAxisGroup[]>(() => {
+    const allTopics = gapReport?.topics ?? [];
+    const totalByAxis = new Map<string, number>();
+    for (const t of allTopics) {
+      const axis = (t.parent_title ?? t.title).trim();
+      totalByAxis.set(axis, (totalByAxis.get(axis) ?? 0) + 1);
+    }
+
+    const q = gapSearch.trim().toLowerCase();
+    const map = new Map<string, TopicGapDto[]>();
+    for (const t of gapTopics) {
+      if (gapFilter !== "ALL" && t.status !== gapFilter) continue;
+      const axis = (t.parent_title ?? t.title).trim();
+      if (q && !axis.toLowerCase().includes(q) && !t.title.toLowerCase().includes(q)) {
+        continue;
+      }
+      const list = map.get(axis);
+      if (list) list.push(t);
+      else map.set(axis, [t]);
+    }
+
+    const groups: GapAxisGroup[] = [];
+    for (const [axisTitle, items] of map.entries()) {
+      const gapCount = items.filter((i) => i.status === "GAP").length;
+      const lowCount = items.filter((i) => i.status === "LOW").length;
+      const sortedItems = [...items].sort(
+        (a, b) => a.question_count - b.question_count || a.title.localeCompare(b.title)
+      );
+      groups.push({
+        axisTitle,
+        totalInAxis: totalByAxis.get(axisTitle) ?? items.length,
+        gapCount,
+        lowCount,
+        items: sortedItems,
+      });
+    }
+    return groups.sort(
+      (a, b) =>
+        b.gapCount - a.gapCount ||
+        b.items.length - a.items.length ||
+        a.axisTitle.localeCompare(b.axisTitle)
+    );
+  }, [gapReport, gapTopics, gapFilter, gapSearch]);
+
+  const allCollapsed =
+    groupedGaps.length > 0 && groupedGaps.every((g) => Boolean(collapsedAxes[g.axisTitle]));
+
+  const toggleAllCollapse = () => {
+    if (allCollapsed) {
+      setCollapsedAxes({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const g of groupedGaps) next[g.axisTitle] = true;
+      setCollapsedAxes(next);
+    }
+  };
+
   if (notices.length === 0) {
     return (
       <div className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500 ring-1 ring-slate-200">
@@ -261,8 +356,6 @@ export function ExamDiscoveryPanel({
       </div>
     );
   }
-
-  const gapTopics = (gapReport?.topics ?? []).filter((t) => t.status !== "COVERED");
 
   return (
     <div className="space-y-4">
@@ -371,54 +464,191 @@ export function ExamDiscoveryPanel({
             />
           </label>
         ) : (
-          <div className="space-y-2 rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-700">
-                {loadingGaps
-                  ? "Analisando lacunas do edital…"
-                  : gapTopics.length > 0
-                    ? `Tópicos prioritários sem cobertura suficiente (${gapTopics.length})`
-                    : "Todos os tópicos possuem ≥ 5 questões — você ainda pode enriquecer o banco!"}
-              </span>
-              {selectedTopicIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedTopicIds([])}
-                  className="text-[11px] font-semibold text-indigo-600 hover:underline"
-                >
-                  Limpar seleção ({selectedTopicIds.length})
-                </button>
-              )}
-            </div>
-            {gapTopics.length > 0 && (
-              <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1">
-                {gapTopics.map((t) => {
-                  const checked = selectedTopicIds.includes(t.topic_id);
-                  return (
-                    <label
-                      key={t.topic_id}
-                      className={`flex cursor-pointer items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ring-1 transition ${
-                        checked
-                          ? "bg-indigo-100 font-semibold text-indigo-900 ring-indigo-300"
-                          : t.status === "GAP"
-                            ? "bg-red-50/70 text-red-800 ring-red-200"
-                            : "bg-amber-50/70 text-amber-900 ring-amber-200"
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleTopic(t.topic_id)}
-                        className="accent-indigo-600"
-                      />
-                      <span className="max-w-[260px] truncate" title={t.title}>
-                        {t.title}
-                      </span>
-                      <span className="font-mono text-[10px] opacity-80">({t.question_count}q)</span>
-                    </label>
-                  );
-                })}
+          <div className="space-y-2.5 rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-800">
+                  {loadingGaps
+                    ? "Analisando lacunas do edital…"
+                    : gapTopics.length > 0
+                      ? `Tópicos prioritários sem cobertura suficiente (${gapTopics.length} em ${groupedGaps.length} eixo(s))`
+                      : "Todos os tópicos possuem ≥ 5 questões — você ainda pode enriquecer o banco!"}
+                </span>
               </div>
+              <div className="flex items-center gap-3">
+                {groupedGaps.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={toggleAllCollapse}
+                    className="text-[11px] font-medium text-slate-600 hover:text-indigo-700 hover:underline"
+                  >
+                    {allCollapsed ? "Expandir eixos" : "Recolher eixos"}
+                  </button>
+                )}
+                {selectedTopicIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTopicIds([])}
+                    className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                  >
+                    Limpar seleção ({selectedTopicIds.length})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {gapTopics.length > 0 && (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrar cobertura">
+                    {(
+                      [
+                        { id: "ALL", label: `Todos (${gapTopics.length})` },
+                        {
+                          id: "GAP",
+                          label: `Sem questões 0q (${gapTopics.filter((t) => t.status === "GAP").length})`,
+                        },
+                        {
+                          id: "LOW",
+                          label: `Baixa <5q (${gapTopics.filter((t) => t.status === "LOW").length})`,
+                        },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setGapFilter(f.id)}
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                          gapFilter === f.id
+                            ? "bg-indigo-600 text-white"
+                            : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="search"
+                    aria-label="Filtrar eixo ou subtópico"
+                    value={gapSearch}
+                    onChange={(e) => setGapSearch(e.target.value)}
+                    placeholder="Filtrar eixo ou subtópico…"
+                    className="w-full rounded-xl bg-white px-2.5 py-1 text-[11px] text-slate-700 ring-1 ring-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-indigo-400 sm:w-56"
+                  />
+                </div>
+
+                {groupedGaps.length === 0 ? (
+                  <p className="rounded-xl bg-white px-3 py-3 text-center text-[11px] text-slate-500 ring-1 ring-slate-200">
+                    Nenhum eixo ou subtópico corresponde ao filtro atual.
+                  </p>
+                ) : (
+                  <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                    {groupedGaps.map((group) => {
+                      const isCollapsed = Boolean(collapsedAxes[group.axisTitle]);
+                      const selectedInGroup = group.items.filter((t) =>
+                        selectedTopicIds.includes(t.topic_id)
+                      ).length;
+                      const allGroupSelected =
+                        group.items.length > 0 && selectedInGroup === group.items.length;
+
+                      return (
+                        <div
+                          key={group.axisTitle}
+                          className="overflow-hidden rounded-xl bg-white ring-1 ring-slate-200"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100/70 px-3 py-2">
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                aria-label={`Selecionar todos os subtópicos de ${group.axisTitle}`}
+                                checked={allGroupSelected}
+                                ref={(el) => {
+                                  if (el) {
+                                    el.indeterminate =
+                                      selectedInGroup > 0 && selectedInGroup < group.items.length;
+                                  }
+                                }}
+                                onChange={() => toggleAxisGroup(group)}
+                                className="shrink-0 accent-indigo-600"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => toggleAxisCollapse(group.axisTitle)}
+                                aria-expanded={!isCollapsed}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              >
+                                <MaterialIcon
+                                  name={isCollapsed ? "chevron_right" : "expand_more"}
+                                  className="shrink-0 text-base text-slate-500"
+                                />
+                                <span className="truncate text-xs font-bold text-slate-800" title={group.axisTitle}>
+                                  {group.axisTitle}
+                                </span>
+                              </button>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-1 text-[10px] font-semibold">
+                              {group.gapCount > 0 && (
+                                <span className="rounded-full bg-red-50 px-2 py-0.5 text-red-700 ring-1 ring-red-200">
+                                  {group.gapCount} sem questões
+                                </span>
+                              )}
+                              {group.lowCount > 0 && (
+                                <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-800 ring-1 ring-amber-200">
+                                  {group.lowCount} baixa
+                                </span>
+                              )}
+                              <span className="rounded-full bg-white px-2 py-0.5 text-slate-500 ring-1 ring-slate-200">
+                                {group.items.length}/{group.totalInAxis} pendente(s)
+                              </span>
+                            </div>
+                          </div>
+
+                          {!isCollapsed && (
+                            <ul className="divide-y divide-slate-100 border-t border-slate-100 pl-5">
+                              {group.items.map((t) => {
+                                const checked = selectedTopicIds.includes(t.topic_id);
+                                return (
+                                  <li key={t.topic_id}>
+                                    <label
+                                      className={`flex cursor-pointer items-start justify-between gap-2 px-3 py-1.5 text-[11px] transition ${
+                                        checked
+                                          ? "bg-indigo-50/70 font-semibold text-indigo-950"
+                                          : "hover:bg-slate-50"
+                                      }`}
+                                    >
+                                      <span className="flex min-w-0 items-start gap-2">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => toggleTopic(t.topic_id)}
+                                          className="mt-0.5 shrink-0 accent-indigo-600"
+                                        />
+                                        <span className="leading-snug text-slate-700">
+                                          {t.title}
+                                        </span>
+                                      </span>
+                                      <span
+                                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ring-1 ${
+                                          t.status === "GAP"
+                                            ? "bg-red-50 text-red-700 ring-red-200"
+                                            : "bg-amber-50 text-amber-800 ring-amber-200"
+                                        }`}
+                                      >
+                                        {t.question_count}q
+                                      </span>
+                                    </label>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}
