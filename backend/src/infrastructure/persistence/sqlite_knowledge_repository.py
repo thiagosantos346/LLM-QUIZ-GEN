@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,10 @@ from src.domain import (
     KnowledgeSource,
     LatexText,
 )
-from src.infrastructure.persistence.sqlite_repositories import init_sqlite_db
+from src.infrastructure.persistence.sqlite_repositories import (
+    init_sqlite_db,
+    open_sqlite_session,
+)
 
 
 class SqliteKnowledgeRepository(IKnowledgeSourceRepository):
@@ -26,10 +30,8 @@ class SqliteKnowledgeRepository(IKnowledgeSourceRepository):
         self._db_path = db_path
         init_sqlite_db(db_path)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return open_sqlite_session(self._db_path)
 
     def save_source(self, source: KnowledgeSource) -> None:
         with self._connect() as conn:

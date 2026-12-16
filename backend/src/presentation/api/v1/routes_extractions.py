@@ -18,6 +18,10 @@ from src.application.services.batch_job_manager import BatchJobState
 from src.application.use_cases.batch_ingestion_use_case import BatchIngestionReport
 from src.domain import BoardMetadata
 from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
+from src.presentation.api.v1.upload_guards import (
+    read_validated_pdf_batch,
+    read_validated_pdf_upload,
+)
 from src.presentation.dependencies import ServiceContainer, get_container
 from src.presentation.schemas import (
     ExtractedQuestionOut,
@@ -164,10 +168,11 @@ async def extract_batch(
 ) -> BatchJobAcceptedOut:
     if not files:
         raise HTTPException(status_code=400, detail="Envie ao menos um arquivo PDF.")
-    loaded: list[tuple[str, bytes]] = []
-    for f in files:
-        content = await f.read()
-        loaded.append((f.filename or "arquivo.pdf", content))
+    loaded = await read_validated_pdf_batch(
+        files,
+        default_filename="arquivo.pdf",
+        require_pdf_magic=False,
+    )
 
     job = container.job_manager.create_job(total_files=len(loaded))
     background_tasks.add_task(
@@ -243,10 +248,18 @@ async def extract_from_pdf(
     enrich_images_with_llm: bool = Form(default=False),
     container: ServiceContainer = Depends(get_container),
 ) -> ExtractionResponse:
-    exam_bytes = await exam_pdf.read()
-    if not exam_bytes:
-        raise HTTPException(status_code=400, detail="exam_pdf cannot be empty.")
-    ak_bytes = await answer_key_pdf.read() if answer_key_pdf is not None else None
+    _, exam_bytes = await read_validated_pdf_upload(
+        exam_pdf,
+        default_filename="prova.pdf",
+        require_pdf_magic=True,
+    )
+    ak_bytes: bytes | None = None
+    if answer_key_pdf is not None:
+        _, ak_bytes = await read_validated_pdf_upload(
+            answer_key_pdf,
+            default_filename="gabarito.pdf",
+            require_pdf_magic=True,
+        )
 
     questions = container.extract_pdf.execute(
         exam_pdf_bytes=exam_bytes,
@@ -269,16 +282,19 @@ async def extract_from_url(
     payload: UrlExtractionRequest,
     container: ServiceContainer = Depends(get_container),
 ) -> ExtractionResponse:
-    questions = container.extract_url.execute(
-        url=payload.url,
-        metadata=BoardMetadata(
-            board=payload.board,
-            year=payload.year,
-            organ=payload.organ,
-            role=payload.role,
-        ),
-        answer_key_text=payload.answer_key_text,
-    )
+    try:
+        questions = container.extract_url.execute(
+            url=payload.url,
+            metadata=BoardMetadata(
+                board=payload.board,
+                year=payload.year,
+                organ=payload.organ,
+                role=payload.role,
+            ),
+            answer_key_text=payload.answer_key_text,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     exam_uid = questions[0].exam_uid if questions else "empty"
     return ExtractionResponse(
         exam_uid=exam_uid,

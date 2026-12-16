@@ -9,6 +9,8 @@ import logging
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 from src.domain import (
@@ -77,14 +79,31 @@ def _quality_score(
     return score
 
 
+@contextmanager
+def open_sqlite_session(
+    db_path: Path,
+    *,
+    row_factory: bool = True,
+) -> Iterator[sqlite3.Connection]:
+    """Opens a SQLite connection with busy_timeout, transaction scope, and guaranteed close()."""
+    conn = sqlite3.connect(db_path, timeout=15.0)
+    try:
+        conn.execute("PRAGMA busy_timeout=15000;")
+        if row_factory:
+            conn.row_factory = sqlite3.Row
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
 def init_sqlite_db(db_path: Path) -> None:
     """Applies idempotent SQLite schema migrations and enables WAL for concurrent writes."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     sql = _SCHEMA_PATH.read_text(encoding="utf-8")
-    with sqlite3.connect(db_path, timeout=15.0) as conn:
+    with open_sqlite_session(db_path, row_factory=False) as conn:
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=15000;")
         conn.executescript(sql)
         cols = {
             str(r[1])
@@ -129,11 +148,8 @@ class SqliteQuestionRepository(IQuestionRepository):
         self._db_path = db_path
         init_sqlite_db(db_path)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=15.0)
-        conn.execute("PRAGMA busy_timeout=15000;")
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return open_sqlite_session(self._db_path)
 
     def save_many(self, questions: list[ExtractedQuestion]) -> None:
         if not questions:
@@ -439,11 +455,8 @@ class SqliteProviderRepository(ILlmProfileRepository):
             for profile in _DEFAULT_PROFILES:
                 self.save(profile)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=15.0)
-        conn.execute("PRAGMA busy_timeout=15000;")
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return open_sqlite_session(self._db_path)
 
     def list_all(self) -> list[LlmProfile]:
         with self._connect() as conn:
@@ -515,11 +528,8 @@ class SqliteRoleRoutingRepository(IRoleRoutingRepository):
         self._db_path = db_path
         init_sqlite_db(db_path)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path, timeout=15.0)
-        conn.execute("PRAGMA busy_timeout=15000;")
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return open_sqlite_session(self._db_path)
 
     def get_role_bindings(self) -> dict[PipelineRole, str]:
         with self._connect() as conn:

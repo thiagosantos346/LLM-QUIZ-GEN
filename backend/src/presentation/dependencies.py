@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import logging
 import os
-import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -74,6 +73,7 @@ from src.infrastructure.persistence.sqlite_repositories import (
     SqliteProviderRepository,
     SqliteQuestionRepository,
     SqliteRoleRoutingRepository,
+    open_sqlite_session,
 )
 from src.infrastructure.rag.lexical_search import Bm25LexicalSearchAdapter
 from src.infrastructure.rag.openai_embeddings import (
@@ -311,7 +311,7 @@ def build_container(
 
 
 def check_sqlite_health(db_path: Path) -> bool:
-    with sqlite3.connect(db_path) as conn:
+    with open_sqlite_session(db_path, row_factory=False) as conn:
         row = conn.execute("SELECT 1").fetchone()
     return row is not None and row[0] == 1
 

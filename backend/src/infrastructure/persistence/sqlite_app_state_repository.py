@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
-from src.infrastructure.persistence.sqlite_repositories import init_sqlite_db
+from src.infrastructure.persistence.sqlite_repositories import (
+    init_sqlite_db,
+    open_sqlite_session,
+)
 
 
 class SqlitePublicNoticeRepository:
@@ -16,10 +20,8 @@ class SqlitePublicNoticeRepository:
         self._db_path = db_path
         init_sqlite_db(db_path)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return open_sqlite_session(self._db_path)
 
     def list_all(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -128,10 +130,8 @@ class SqliteExamAttemptRepository:
         self._db_path = db_path
         init_sqlite_db(db_path)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+    def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
+        return open_sqlite_session(self._db_path)
 
     def list_all(self, edital_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:

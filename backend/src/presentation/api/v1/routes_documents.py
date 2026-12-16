@@ -8,6 +8,10 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from src.domain import ExamAnswerPair, ExamCategorySection, StoredPdfDocument
+from src.presentation.api.v1.upload_guards import (
+    read_validated_pdf_batch,
+    read_validated_pdf_upload,
+)
 from src.presentation.dependencies import ServiceContainer, get_container
 from src.presentation.schemas import ExtractedQuestionOut
 
@@ -138,10 +142,7 @@ async def upload_documents(
     files: list[UploadFile] = File(...),
     container: ServiceContainer = Depends(get_container),
 ) -> list[StoredPdfDocumentOut]:
-    loaded: list[tuple[str, bytes]] = []
-    for f in files:
-        content = await f.read()
-        loaded.append((f.filename or "documento.pdf", content))
+    loaded = await read_validated_pdf_batch(files, default_filename="documento.pdf")
     try:
         docs = await run_in_threadpool(container.upload_documents.execute, loaded)
     except ValueError as exc:
@@ -169,11 +170,11 @@ async def replace_document(
     file: UploadFile = File(...),
     container: ServiceContainer = Depends(get_container),
 ) -> StoredPdfDocumentOut:
-    content = await file.read()
+    filename, content = await read_validated_pdf_upload(file, default_filename="documento.pdf")
     try:
         updated = container.replace_document.execute(
             doc_id=doc_id,
-            filename=file.filename or "documento.pdf",
+            filename=filename,
             raw_bytes=content,
         )
     except ValueError as exc:

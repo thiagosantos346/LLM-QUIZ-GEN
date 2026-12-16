@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 import httpx
 from bs4 import BeautifulSoup, Tag
 
+from src.infrastructure.security.url_safety import safe_http_get
+
 logger = logging.getLogger(__name__)
 
 _DDG_HTML_URL = "https://html.duckduckgo.com/html/"
@@ -260,7 +262,7 @@ class OfficialWebResearchService:
 
         with httpx.Client(
             timeout=self._timeout,
-            follow_redirects=True,
+            follow_redirects=False,
             headers={"User-Agent": _USER_AGENT},
         ) as client:
             if len(candidates) < max_sources:
@@ -365,7 +367,7 @@ class OfficialWebResearchService:
 
     def _fetch_excerpt(self, client: httpx.Client, url: str) -> str:
         try:
-            resp = client.get(url)
+            resp = safe_http_get(client, url, timeout=self._timeout)
             if resp.status_code != 200:
                 return ""
             ctype = resp.headers.get("Content-Type", "").lower()
