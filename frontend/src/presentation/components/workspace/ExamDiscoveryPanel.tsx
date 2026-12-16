@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PublicNotice } from "@/domain";
+import type { StoredPdfDocumentDto } from "@/infrastructure";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { OperationProgressBar } from "../shared/OperationProgressBar";
@@ -63,6 +64,23 @@ interface DiscoveryResultDto {
 interface ImportFeedback {
   readonly status: "imported" | "error";
   readonly detail: string;
+  readonly paired?: boolean;
+}
+
+function classifyExamAndKeyPair(
+  docs: readonly StoredPdfDocumentDto[]
+): { exam: StoredPdfDocumentDto; key: StoredPdfDocumentDto } | null {
+  if (docs.length !== 2) return null;
+  const [a, b] = docs as [StoredPdfDocumentDto, StoredPdfDocumentDto];
+  if (a.detected_kind === "EXAM" && b.detected_kind === "ANSWER_KEY") return { exam: a, key: b };
+  if (b.detected_kind === "EXAM" && a.detected_kind === "ANSWER_KEY") return { exam: b, key: a };
+  const isKeyName = (name: string) => /gabarit|\bgab\b/i.test(name);
+  if (isKeyName(a.filename) && !isKeyName(b.filename)) return { exam: b, key: a };
+  if (isKeyName(b.filename) && !isKeyName(a.filename)) return { exam: a, key: b };
+  if (a.page_count !== b.page_count) {
+    return a.page_count > b.page_count ? { exam: a, key: b } : { exam: b, key: a };
+  }
+  return null;
 }
 
 const BOARD_OPTIONS = ["FGV", "FCC", "CEBRASPE", "VUNESP", "IBFC", "FUMARC"] as const;
@@ -70,12 +88,14 @@ const BOARD_OPTIONS = ["FGV", "FCC", "CEBRASPE", "VUNESP", "IBFC", "FUMARC"] as 
 export interface ExamDiscoveryPanelProps {
   readonly notices: readonly PublicNotice[];
   readonly onImported: () => Promise<void> | void;
+  readonly onGoToPairs?: () => void;
   readonly onNotify?: (kind: "success" | "error", message: string) => void;
 }
 
 export function ExamDiscoveryPanel({
   notices,
   onImported,
+  onGoToPairs,
   onNotify,
 }: ExamDiscoveryPanelProps) {
   const { vault } = useServices();
@@ -101,6 +121,9 @@ export function ExamDiscoveryPanel({
 
   const [importingSlug, setImportingSlug] = useState<string | null>(null);
   const [openedSlugs, setOpenedSlugs] = useState<Record<string, boolean>>({});
+  const [pendingDocBySlug, setPendingDocBySlug] = useState<Record<string, StoredPdfDocumentDto>>(
+    {}
+  );
   const [importStatusBySlug, setImportStatusBySlug] = useState<Record<string, ImportFeedback>>({});
 
   // Sync noticeId if notices list arrives asynchronously
@@ -265,14 +288,66 @@ export function ExamDiscoveryPanel({
     setImportingSlug(slug);
     try {
       const uploaded = await vault.uploadDocuments(Array.from(fileList));
+      let detail = "";
+      let paired = false;
+
+      // Combine with a previously uploaded single file on this same card if present
+      const previousSingle = pendingDocBySlug[slug];
+      const candidateDocs: readonly StoredPdfDocumentDto[] =
+        uploaded.length === 1 && previousSingle && previousSingle.id !== uploaded[0]!.id
+          ? [previousSingle, uploaded[0]!]
+          : uploaded;
+
+      const pairChoice = classifyExamAndKeyPair(candidateDocs);
+      if (pairChoice) {
+        await vault.createPair(pairChoice.exam.id, pairChoice.key.id);
+        paired = true;
+        setPendingDocBySlug((prev) => {
+          const next = { ...prev };
+          delete next[slug];
+          return next;
+        });
+        detail = `Par reconhecido e criado em Pares Prontos: Prova (${pairChoice.exam.filename}) ↔ Gabarito (${pairChoice.key.filename}).`;
+      } else if (uploaded.length === 1) {
+        const doc = uploaded[0]!;
+        setPendingDocBySlug((prev) => ({ ...prev, [slug]: doc }));
+        const roleLabel =
+          doc.detected_kind === "ANSWER_KEY"
+            ? "Gabarito"
+            : doc.detected_kind === "EXAM"
+              ? "Prova"
+              : "PDF";
+        const missingLabel =
+          doc.detected_kind === "ANSWER_KEY" ? "o caderno de prova" : "o gabarito";
+        detail = `${roleLabel} reconhecido(a): ${doc.filename}. Envie agora ${missingLabel} neste mesmo card para parear automaticamente.`;
+      } else {
+        const matchReport = await vault.autoMatch();
+        paired = matchReport.created_pairs.length > 0;
+        const examCount = uploaded.filter((d) => d.detected_kind === "EXAM").length;
+        const keyCount = uploaded.filter((d) => d.detected_kind === "ANSWER_KEY").length;
+        detail = paired
+          ? `${examCount} Prova(s) e ${keyCount} Gabarito(s) enviados · ${matchReport.created_pairs.length} par(es) criado(s) automaticamente em Pares Prontos.`
+          : `${uploaded.length} PDF(s) enviado(s) (${examCount} prova(s), ${keyCount} gabarito(s)). Verifique em Pares Prontos ou Órfãos.`;
+      }
+
+      if (paired) {
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                candidates: prev.candidates.map((c) =>
+                  c.slug === slug ? { ...c, already_in_vault: true } : c
+                ),
+              }
+            : prev
+        );
+      }
+
       setImportStatusBySlug((prev) => ({
         ...prev,
-        [slug]: {
-          status: "imported",
-          detail: `${uploaded.length} PDF(s) enviado(s) ao Cofre com sucesso.`,
-        },
+        [slug]: { status: "imported", detail, paired },
       }));
-      onNotify?.("success", `${uploaded.length} PDF(s) enviado(s) ao Cofre.`);
+      onNotify?.("success", detail);
       await onImported();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Falha ao enviar PDFs para o Cofre.";
@@ -840,13 +915,22 @@ export function ExamDiscoveryPanel({
                     {fb && (
                       <div
                         role="status"
-                        className={`rounded-xl px-3 py-2 text-[11px] ring-1 ${
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[11px] ring-1 ${
                           fb.status === "imported"
                             ? "bg-emerald-50 text-emerald-900 ring-emerald-200"
                             : "bg-red-50 text-red-800 ring-red-200"
                         }`}
                       >
-                        {fb.detail}
+                        <span>{fb.detail}</span>
+                        {fb.paired && onGoToPairs && (
+                          <button
+                            type="button"
+                            onClick={onGoToPairs}
+                            className="shrink-0 rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-700"
+                          >
+                            Ver em Pares Prontos →
+                          </button>
+                        )}
                       </div>
                     )}
                   </article>

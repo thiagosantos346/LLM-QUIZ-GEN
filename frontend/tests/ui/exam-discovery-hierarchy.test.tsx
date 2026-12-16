@@ -115,4 +115,137 @@ describe("ExamDiscoveryPanel hierarchical priority gaps", () => {
     await user.click(screen.getByRole("button", { name: /Noções de Direito Administrativo/ }));
     expect(screen.queryByText("Atos administrativos")).not.toBeInTheDocument();
   });
+
+  it("auto-recognizes Prova + Gabarito, creates pair, and preserves search results after upload", async () => {
+    const ssePayload = [
+      JSON.stringify({ event: "progress", percent: 50, stage: "Consultando MCP…" }),
+      JSON.stringify({
+        event: "done",
+        percent: 100,
+        stage: "Concluído",
+        notice_id: "edital-tcego-adm",
+        notice_title: "TCE GO - ADM",
+        queries_executed: ["FGV Analista Controle Externo"],
+        model_used: "gemma4:e2b",
+        candidates: [
+          {
+            external_id: "pci-1",
+            slug: "fgv-tce-pa-2024",
+            title: "TCE-PA Analista de Controle Externo",
+            organization: "TCE-PA",
+            year: 2024,
+            board: "FGV",
+            page_url: "https://www.pciconcursos.com.br/provas/download/fgv-tce-pa-2024",
+            relevance_score: 94,
+            relevance_reason: "Cobre AFO e Direito Administrativo",
+            target_topics: ["Atos administrativos"],
+            already_in_vault: false,
+          },
+        ],
+      }),
+    ].join("\n") + "\n";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/gaps")) {
+        return { ok: true, json: async () => MOCK_GAP_REPORT } as Response;
+      }
+      const encoded = new TextEncoder().encode(ssePayload);
+      let consumed = false;
+      return {
+        ok: true,
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (consumed) return { done: true, value: undefined };
+              consumed = true;
+              return { done: false, value: encoded };
+            },
+          }),
+        },
+      } as unknown as Response;
+    });
+
+    const base = createServices({ latencyMs: 0, useHttp: false });
+    const uploadDocuments = vi.fn(async () => [
+      {
+        id: "doc-exam-1",
+        filename: "prova_tce_pa_2024.pdf",
+        sha256: "aaa",
+        page_count: 24,
+        detected_kind: "EXAM" as const,
+        extracted_header_summary: "",
+        pair_id: null,
+        status: "UPLOADED" as const,
+        created_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "doc-key-1",
+        filename: "gabarito_definitivo.pdf",
+        sha256: "bbb",
+        page_count: 1,
+        detected_kind: "ANSWER_KEY" as const,
+        extracted_header_summary: "",
+        pair_id: null,
+        status: "UPLOADED" as const,
+        created_at: "2026-01-01T00:00:00Z",
+      },
+    ]);
+    const createPair = vi.fn(async () => ({
+      id: "pair-1",
+      exam_doc_id: "doc-exam-1",
+      answer_key_doc_id: "doc-key-1",
+      confidence_score: 1,
+      match_reason: "manual",
+      is_confirmed: true,
+      created_at: "2026-01-01T00:00:00Z",
+    }));
+    const services = {
+      ...base,
+      vault: {
+        ...base.vault,
+        uploadDocuments,
+        createPair,
+      },
+    };
+    const onImported = vi.fn();
+    const onGoToPairs = vi.fn();
+
+    render(
+      <ServicesProvider services={services as unknown as ReturnType<typeof createServices>}>
+        <ExamDiscoveryPanel
+          notices={[MOCK_NOTICE]}
+          onImported={onImported}
+          onGoToPairs={onGoToPairs}
+        />
+      </ServicesProvider>
+    );
+
+    const user = userEvent.setup();
+    await screen.findByText("Noções de Direito Administrativo");
+    await user.click(screen.getByRole("button", { name: /Buscar Provas com IA/ }));
+
+    expect(await screen.findByText("TCE-PA Analista de Controle Externo")).toBeInTheDocument();
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const examFile = new File(["pdf"], "prova_tce_pa_2024.pdf", { type: "application/pdf" });
+    const keyFile = new File(["pdf"], "gabarito_definitivo.pdf", { type: "application/pdf" });
+    await user.upload(fileInput, [examFile, keyFile]);
+
+    expect(uploadDocuments).toHaveBeenCalledTimes(1);
+    expect(createPair).toHaveBeenCalledWith("doc-exam-1", "doc-key-1");
+    expect(onImported).toHaveBeenCalledTimes(1);
+
+    // Clear recognition feedback & search results remain intact!
+    expect(
+      await screen.findByText(
+        /Par reconhecido e criado em Pares Prontos: Prova \(prova_tce_pa_2024\.pdf\) ↔ Gabarito \(gabarito_definitivo\.pdf\)/
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText("TCE-PA Analista de Controle Externo")).toBeInTheDocument();
+    expect(screen.getByText("Já no Cofre")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Ver em Pares Prontos/ }));
+    expect(onGoToPairs).toHaveBeenCalledTimes(1);
+  });
 });

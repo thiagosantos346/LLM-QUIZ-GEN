@@ -955,16 +955,16 @@ export function DocumentVaultTab({
           )}
         </div>
       )}
-      {subTab === "discover" && (
+      <div className={subTab === "discover" ? "" : "hidden"}>
         <ExamDiscoveryPanel
           notices={notices}
           onImported={async () => {
             await reload();
-            setSubTab("orphan_exams");
           }}
+          onGoToPairs={() => setSubTab("pairs")}
           onNotify={onNotify}
         />
-      )}
+      </div>
     </div>
   );
 }
