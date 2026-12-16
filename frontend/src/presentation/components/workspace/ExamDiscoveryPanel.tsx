@@ -83,6 +83,58 @@ function classifyExamAndKeyPair(
   return null;
 }
 
+interface DiscoveryCacheEntry {
+  readonly result: DiscoveryResultDto;
+  readonly savedAt: string;
+  readonly openedSlugs: Record<string, boolean>;
+  readonly importStatusBySlug: Record<string, ImportFeedback>;
+}
+
+const DISCOVERY_CACHE_PREFIX = "llm-quiz-gen:mcp-discovery:v1:";
+
+function readDiscoveryCache(noticeId: string): DiscoveryCacheEntry | null {
+  if (!noticeId || typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(`${DISCOVERY_CACHE_PREFIX}${noticeId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DiscoveryCacheEntry>;
+    if (!parsed.result || !Array.isArray(parsed.result.candidates)) return null;
+    return {
+      result: parsed.result,
+      savedAt: typeof parsed.savedAt === "string" ? parsed.savedAt : "",
+      openedSlugs:
+        parsed.openedSlugs && typeof parsed.openedSlugs === "object" ? parsed.openedSlugs : {},
+      importStatusBySlug:
+        parsed.importStatusBySlug && typeof parsed.importStatusBySlug === "object"
+          ? parsed.importStatusBySlug
+          : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeDiscoveryCache(noticeId: string, entry: DiscoveryCacheEntry): void {
+  if (!noticeId || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(`${DISCOVERY_CACHE_PREFIX}${noticeId}`, JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatSavedTimestamp(iso: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 const BOARD_OPTIONS = ["FGV", "FCC", "CEBRASPE", "VUNESP", "IBFC", "FUMARC"] as const;
 
 export interface ExamDiscoveryPanelProps {
@@ -109,7 +161,7 @@ export function ExamDiscoveryPanel({
   const [loadingGaps, setLoadingGaps] = useState(false);
   const [gapFilter, setGapFilter] = useState<GapStatusFilter>("ALL");
   const [gapSearch, setGapSearch] = useState("");
-  const [collapsedAxes, setCollapsedAxes] = useState<Record<string, boolean>>({});
+  const [expandedAxes, setExpandedAxes] = useState<Record<string, boolean>>({});
 
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<{
@@ -117,6 +169,7 @@ export function ExamDiscoveryPanel({
     stage: string;
   } | null>(null);
   const [result, setResult] = useState<DiscoveryResultDto | null>(null);
+  const [resultSavedAt, setResultSavedAt] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
 
   const [importingSlug, setImportingSlug] = useState<string | null>(null);
@@ -160,10 +213,32 @@ export function ExamDiscoveryPanel({
     setSelectedTopicIds([]);
     setGapFilter("ALL");
     setGapSearch("");
-    setCollapsedAxes({});
-    setResult(null);
+    setExpandedAxes({});
+    const cached = readDiscoveryCache(noticeId);
+    if (cached) {
+      setResult(cached.result);
+      setResultSavedAt(cached.savedAt);
+      setOpenedSlugs(cached.openedSlugs);
+      setImportStatusBySlug(cached.importStatusBySlug);
+    } else {
+      setResult(null);
+      setResultSavedAt("");
+      setOpenedSlugs({});
+      setImportStatusBySlug({});
+    }
     void loadGaps(noticeId);
   }, [noticeId, loadGaps]);
+
+  // Persist discovery result & per-card status whenever updated
+  useEffect(() => {
+    if (!noticeId || !result) return;
+    writeDiscoveryCache(noticeId, {
+      result,
+      savedAt: resultSavedAt || new Date().toISOString(),
+      openedSlugs,
+      importStatusBySlug,
+    });
+  }, [noticeId, result, resultSavedAt, openedSlugs, importStatusBySlug]);
 
   const toggleBoard = (board: string) => {
     setSelectedBoards((prev) =>
@@ -191,7 +266,7 @@ export function ExamDiscoveryPanel({
   };
 
   const toggleAxisCollapse = (axisTitle: string) => {
-    setCollapsedAxes((prev) => ({ ...prev, [axisTitle]: !prev[axisTitle] }));
+    setExpandedAxes((prev) => ({ ...prev, [axisTitle]: !prev[axisTitle] }));
   };
 
   const handleSearch = async () => {
@@ -254,7 +329,7 @@ export function ExamDiscoveryPanel({
               });
             } else if (evt.event === "done") {
               setSearchProgress({ percent: 100, stage: String(evt.stage ?? "Concluído") });
-              setResult({
+              const freshResult: DiscoveryResultDto = {
                 notice_id: String(evt.notice_id ?? noticeId),
                 notice_title: String(evt.notice_title ?? ""),
                 queries_executed: Array.isArray(evt.queries_executed)
@@ -264,6 +339,15 @@ export function ExamDiscoveryPanel({
                   ? (evt.candidates as DiscoveredCandidateDto[])
                   : [],
                 model_used: typeof evt.model_used === "string" ? evt.model_used : null,
+              };
+              const nowIso = new Date().toISOString();
+              setResult(freshResult);
+              setResultSavedAt(nowIso);
+              writeDiscoveryCache(noticeId, {
+                result: freshResult,
+                savedAt: nowIso,
+                openedSlugs,
+                importStatusBySlug,
               });
             }
           } catch (parseErr) {
@@ -410,16 +494,16 @@ export function ExamDiscoveryPanel({
     );
   }, [gapReport, gapTopics, gapFilter, gapSearch]);
 
-  const allCollapsed =
-    groupedGaps.length > 0 && groupedGaps.every((g) => Boolean(collapsedAxes[g.axisTitle]));
+  const allExpanded =
+    groupedGaps.length > 0 && groupedGaps.every((g) => Boolean(expandedAxes[g.axisTitle]));
 
   const toggleAllCollapse = () => {
-    if (allCollapsed) {
-      setCollapsedAxes({});
+    if (allExpanded) {
+      setExpandedAxes({});
     } else {
       const next: Record<string, boolean> = {};
       for (const g of groupedGaps) next[g.axisTitle] = true;
-      setCollapsedAxes(next);
+      setExpandedAxes(next);
     }
   };
 
@@ -557,7 +641,7 @@ export function ExamDiscoveryPanel({
                     onClick={toggleAllCollapse}
                     className="text-[11px] font-medium text-slate-600 hover:text-indigo-700 hover:underline"
                   >
-                    {allCollapsed ? "Expandir eixos" : "Recolher eixos"}
+                    {allExpanded ? "Recolher eixos" : "Expandir eixos"}
                   </button>
                 )}
                 {selectedTopicIds.length > 0 && (
@@ -620,7 +704,9 @@ export function ExamDiscoveryPanel({
                 ) : (
                   <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
                     {groupedGaps.map((group) => {
-                      const isCollapsed = Boolean(collapsedAxes[group.axisTitle]);
+                      const isExpanded =
+                        gapSearch.trim().length > 0 || Boolean(expandedAxes[group.axisTitle]);
+                      const isCollapsed = !isExpanded;
                       const selectedInGroup = group.items.filter((t) =>
                         selectedTopicIds.includes(t.topic_id)
                       ).length;
@@ -766,13 +852,27 @@ export function ExamDiscoveryPanel({
       {result && (
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-slate-50 px-4 py-2.5 text-xs ring-1 ring-slate-200">
-            <div>
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-bold text-slate-900">
                 {result.candidates.length} prova(s) recomendada(s)
               </span>
               {result.model_used && (
-                <span className="ml-2 text-slate-500">· ranqueadas por {result.model_used}</span>
+                <span className="text-slate-500">· ranqueadas por {result.model_used}</span>
               )}
+              {resultSavedAt && (
+                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 ring-1 ring-indigo-200/80">
+                  Salvo em {formatSavedTimestamp(resultSavedAt)}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={searching}
+                onClick={() => void handleSearch()}
+                className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50 disabled:opacity-50"
+              >
+                <MaterialIcon name="refresh" className="text-xs" />
+                Atualizar busca
+              </button>
             </div>
             {result.queries_executed.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">

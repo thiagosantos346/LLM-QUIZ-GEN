@@ -64,9 +64,10 @@ const MOCK_GAP_REPORT = {
 describe("ExamDiscoveryPanel hierarchical priority gaps", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.clear();
   });
 
-  it("groups uncovered subtopics under their parent axis, supports select-all by axis, filter and collapse", async () => {
+  it("groups uncovered subtopics collapsed by default under parent axis, supports expand, select-all and filter", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: true,
       json: async () => MOCK_GAP_REPORT,
@@ -84,20 +85,22 @@ describe("ExamDiscoveryPanel hierarchical priority gaps", () => {
       await screen.findByText(/Tópicos prioritários sem cobertura suficiente \(4 em 2 eixo\(s\)\)/)
     ).toBeInTheDocument();
 
-    // Parent axes visible
+    // Parent axes visible, subtopics collapsed by default
     expect(screen.getByText("Noções de Direito Administrativo")).toBeInTheDocument();
     expect(screen.getByText("Administração Financeira e Orçamentária")).toBeInTheDocument();
-
-    // Covered topic is omitted, uncovered subtopics are shown
-    expect(screen.queryByText("Organização administrativa")).not.toBeInTheDocument();
-    expect(screen.getByText("Atos administrativos")).toBeInTheDocument();
-    expect(screen.getByText("Poderes administrativos")).toBeInTheDocument();
-    expect(screen.getByText("Plano Plurianual (PPA)")).toBeInTheDocument();
+    expect(screen.queryByText("Atos administrativos")).not.toBeInTheDocument();
+    expect(screen.queryByText("Plano Plurianual (PPA)")).not.toBeInTheDocument();
 
     // Per-axis pending counter reflects total topics in axis (2/3 for Direito Administrativo)
     expect(screen.getByText("2/3 pendente(s)")).toBeInTheDocument();
 
     const user = userEvent.setup();
+
+    // Expand Direito Administrativo axis to inspect subtopics
+    await user.click(screen.getByRole("button", { name: /Noções de Direito Administrativo/ }));
+    expect(screen.queryByText("Organização administrativa")).not.toBeInTheDocument();
+    expect(screen.getByText("Atos administrativos")).toBeInTheDocument();
+    expect(screen.getByText("Poderes administrativos")).toBeInTheDocument();
 
     // Selecting parent axis checkbox selects all subtopics in that axis
     const daAxisCheckbox = screen.getByRole("checkbox", {
@@ -111,7 +114,7 @@ describe("ExamDiscoveryPanel hierarchical priority gaps", () => {
     expect(screen.getByText("Atos administrativos")).toBeInTheDocument();
     expect(screen.queryByText("Poderes administrativos")).not.toBeInTheDocument();
 
-    // Collapse axis hides its subtopic
+    // Collapse axis again hides its subtopic
     await user.click(screen.getByRole("button", { name: /Noções de Direito Administrativo/ }));
     expect(screen.queryByText("Atos administrativos")).not.toBeInTheDocument();
   });
@@ -247,5 +250,71 @@ describe("ExamDiscoveryPanel hierarchical priority gaps", () => {
 
     await user.click(screen.getByRole("button", { name: /Ver em Pares Prontos/ }));
     expect(onGoToPairs).toHaveBeenCalledTimes(1);
+  });
+
+  it("persists MCP discovery results per notice and restores them immediately when re-selecting the notice", async () => {
+    const notice2 = PublicNotice.create({
+      id: "edital-tcego-ti",
+      title: "TCE GO - TI",
+      rawText: "Engenharia de Software",
+      createdAt: "2026-01-01T00:00:00Z",
+      extractedNodes: [],
+    });
+
+    window.localStorage.setItem(
+      "llm-quiz-gen:mcp-discovery:v1:edital-tcego-adm",
+      JSON.stringify({
+        result: {
+          notice_id: "edital-tcego-adm",
+          notice_title: "TCE GO - ADM",
+          queries_executed: ["FGV TCE Controle Externo"],
+          model_used: "gemma4:e2b",
+          candidates: [
+            {
+              external_id: "pci-cached",
+              slug: "cached-exam-slug",
+              title: "Prova Salva em Cache TCE-GO",
+              organization: "TCE-GO",
+              year: 2024,
+              board: "FGV",
+              page_url: "https://www.pciconcursos.com.br/provas/download/cached-exam-slug",
+              relevance_score: 96,
+              relevance_reason: "Resultado persistido em cache",
+              target_topics: ["Atos administrativos"],
+              already_in_vault: false,
+            },
+          ],
+        },
+        savedAt: "2026-12-15T23:05:00.000Z",
+        openedSlugs: {},
+        importStatusBySlug: {},
+      })
+    );
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => MOCK_GAP_REPORT,
+    } as Response);
+
+    const services = createServices({ latencyMs: 0, useHttp: false });
+    render(
+      <ServicesProvider services={services}>
+        <ExamDiscoveryPanel notices={[MOCK_NOTICE, notice2]} onImported={vi.fn()} />
+      </ServicesProvider>
+    );
+
+    // Restores cached search immediately without calling /search
+    expect(await screen.findByText("Prova Salva em Cache TCE-GO")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Atualizar busca/ })).toBeInTheDocument();
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/search"))).toBe(false);
+
+    // Switch to notice2 (no cache) -> hides cached result, switch back -> restores it
+    const user = userEvent.setup();
+    const select = screen.getByLabelText("Edital para busca de provas");
+    await user.selectOptions(select, "edital-tcego-ti");
+    expect(screen.queryByText("Prova Salva em Cache TCE-GO")).not.toBeInTheDocument();
+
+    await user.selectOptions(select, "edital-tcego-adm");
+    expect(await screen.findByText("Prova Salva em Cache TCE-GO")).toBeInTheDocument();
   });
 });
