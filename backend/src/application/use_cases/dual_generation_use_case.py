@@ -10,7 +10,6 @@ from typing import Any, Literal
 
 from src.application.audit.quality_chain import QualityAuditChain
 from src.application.services.board_stylometry_service import BoardStylometryService
-from src.application.services.official_web_research_service import OfficialWebResearchService
 from src.application.strategies.board_emulation import BoardEmulationRegistry
 from src.domain import (
     AlternativeMap,
@@ -20,12 +19,13 @@ from src.domain import (
     IEmbeddingGatewayPort,
     IKnowledgeSourceRepository,
     ILlmProfileRepository,
+    IOfficialWebResearchPort,
+    IPublicNoticeRepository,
     IQuestionRepository,
     IStructuredLlmPort,
     IVectorStorePort,
     LatexText,
 )
-from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
 
 GenerationMode = Literal["EDITAL_TOPIC", "CUSTOM_PROMPT"]
 ReviewAction = Literal["APPROVE", "EDIT", "DISCARD"]
@@ -62,13 +62,13 @@ class DualModeGenerateQuestionsUseCase:
         knowledge_repo: IKnowledgeSourceRepository,
         questions_repo: IQuestionRepository,
         providers_repo: ILlmProfileRepository,
-        notices_repo: SqlitePublicNoticeRepository,
+        notices_repo: IPublicNoticeRepository,
         embeddings: IEmbeddingGatewayPort,
         knowledge_vectors: IVectorStorePort,
         llm: IStructuredLlmPort,
         emulation: BoardEmulationRegistry | None = None,
         stylometry: BoardStylometryService | None = None,
-        web_research: OfficialWebResearchService | None = None,
+        web_research: IOfficialWebResearchPort | None = None,
     ) -> None:
         self._knowledge = knowledge_repo
         self._questions = questions_repo

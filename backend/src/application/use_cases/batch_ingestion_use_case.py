@@ -15,8 +15,12 @@ from src.application.services.batch_ingestion_services import (
 )
 from src.application.use_cases.extraction_use_cases import ExtractExamFromPdfUseCase
 from src.application.use_cases.generation_use_cases import IngestKnowledgeSourceUseCase
-from src.domain import AnswerKeyEntry, BoardMetadata, IQuestionRepository
-from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
+from src.domain import (
+    AnswerKeyEntry,
+    BoardMetadata,
+    IAnswerKeyParserPort,
+    IQuestionRepository,
+)
 
 
 @dataclass(frozen=True)
@@ -74,7 +78,7 @@ class BatchExamIngestionUseCase:
         self,
         *,
         extract_pdf: ExtractExamFromPdfUseCase,
-        answer_key_parser: PdfAnswerKeyParser,
+        answer_key_parser: IAnswerKeyParserPort,
         questions: IQuestionRepository,
         ingest_knowledge: IngestKnowledgeSourceUseCase | None = None,
         classifier: PdfRoleClassifierService | None = None,

@@ -9,13 +9,14 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
+from src.domain import IPublicNoticeRepository
 from src.infrastructure.persistence.sqlite_repositories import (
     init_sqlite_db,
     open_sqlite_session,
 )
 
 
-class SqlitePublicNoticeRepository:
+class SqlitePublicNoticeRepository(IPublicNoticeRepository):
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         init_sqlite_db(db_path)

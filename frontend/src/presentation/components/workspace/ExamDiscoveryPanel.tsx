@@ -150,7 +150,7 @@ export function ExamDiscoveryPanel({
   onGoToPairs,
   onNotify,
 }: ExamDiscoveryPanelProps) {
-  const { vault } = useServices();
+  const { vault, intelligence } = useServices();
   const [noticeId, setNoticeId] = useState<string>(notices[0]?.id ?? "");
   const [mode, setMode] = useState<DiscoveryMode>("fill_gaps");
   const [selectedBoards, setSelectedBoards] = useState<readonly string[]>(["FGV", "FCC"]);
@@ -186,28 +186,26 @@ export function ExamDiscoveryPanel({
     }
   }, [notices, noticeId]);
 
-  const loadGaps = useCallback(async (id: string) => {
-    if (!id) {
-      setGapReport(null);
-      return;
-    }
-    setLoadingGaps(true);
-    setError(null);
-    try {
-      const resp = await fetch(`/api/v1/discovery/notices/${encodeURIComponent(id)}/gaps`);
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail ?? `Erro HTTP ${resp.status}`);
+  const loadGaps = useCallback(
+    async (id: string) => {
+      if (!id) {
+        setGapReport(null);
+        return;
       }
-      const data = (await resp.json()) as NoticeGapReportDto;
-      setGapReport(data);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Falha ao analisar lacunas do edital.");
-      setGapReport(null);
-    } finally {
-      setLoadingGaps(false);
-    }
-  }, []);
+      setLoadingGaps(true);
+      setError(null);
+      try {
+        const data = (await intelligence.getNoticeGaps(id)) as unknown as NoticeGapReportDto;
+        setGapReport(data);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Falha ao analisar lacunas do edital.");
+        setGapReport(null);
+      } finally {
+        setLoadingGaps(false);
+      }
+    },
+    [intelligence]
+  );
 
   useEffect(() => {
     setSelectedTopicIds([]);
@@ -281,82 +279,50 @@ export function ExamDiscoveryPanel({
     setSearchProgress({ percent: 5, stage: "Conectando ao motor IA + MCP da PCI Concursos…" });
 
     try {
-      const resp = await fetch(
-        `/api/v1/discovery/notices/${encodeURIComponent(noticeId)}/search?stream=true`,
+      await intelligence.streamDiscoverySearch(
+        noticeId,
         {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode,
-            selected_topic_ids: selectedTopicIds,
-            preferred_boards: selectedBoards,
-            custom_query: mode === "custom" ? customQuery.trim() : null,
-            min_questions_per_topic: 5,
-            max_results: 25,
-          }),
-        }
-      );
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail ?? `Erro HTTP ${resp.status}`);
-      }
-
-      const reader = resp.body?.getReader();
-      if (!reader) {
-        throw new Error("Resposta sem stream de progresso.");
-      }
-
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          try {
-            const evt = JSON.parse(trimmed) as Record<string, unknown>;
-            if (evt.event === "error") {
-              throw new Error(String(evt.detail ?? "Falha na busca MCP."));
-            }
-            if (evt.event === "progress") {
-              setSearchProgress({
-                percent: Math.min(100, Math.max(0, Number(evt.percent ?? 0))),
-                stage: String(evt.stage ?? "Consultando MCP…"),
-              });
-            } else if (evt.event === "done") {
-              setSearchProgress({ percent: 100, stage: String(evt.stage ?? "Concluído") });
-              const freshResult: DiscoveryResultDto = {
-                notice_id: String(evt.notice_id ?? noticeId),
-                notice_title: String(evt.notice_title ?? ""),
-                queries_executed: Array.isArray(evt.queries_executed)
-                  ? (evt.queries_executed as string[])
-                  : [],
-                candidates: Array.isArray(evt.candidates)
-                  ? (evt.candidates as DiscoveredCandidateDto[])
-                  : [],
-                model_used: typeof evt.model_used === "string" ? evt.model_used : null,
-              };
-              const nowIso = new Date().toISOString();
-              setResult(freshResult);
-              setResultSavedAt(nowIso);
-              writeDiscoveryCache(noticeId, {
-                result: freshResult,
-                savedAt: nowIso,
-                openedSlugs,
-                importStatusBySlug,
-              });
-            }
-          } catch (parseErr) {
-            if (parseErr instanceof Error && parseErr.message !== "Unexpected end of JSON input") {
-              throw parseErr;
-            }
+          mode,
+          selected_topic_ids: selectedTopicIds,
+          preferred_boards: selectedBoards,
+          custom_query: mode === "custom" ? customQuery.trim() : null,
+          min_questions_per_topic: 5,
+          max_results: 25,
+        },
+        (evt) => {
+          if (evt.event === "error") {
+            throw new Error(String(evt.detail ?? "Falha na busca MCP."));
+          }
+          if (evt.event === "progress") {
+            setSearchProgress({
+              percent: Math.min(100, Math.max(0, Number(evt.percent ?? 0))),
+              stage: String(evt.stage ?? "Consultando MCP…"),
+            });
+          } else if (evt.event === "done") {
+            setSearchProgress({ percent: 100, stage: String(evt.stage ?? "Concluído") });
+            const freshResult: DiscoveryResultDto = {
+              notice_id: String(evt.notice_id ?? noticeId),
+              notice_title: String(evt.notice_title ?? ""),
+              queries_executed: Array.isArray(evt.queries_executed)
+                ? (evt.queries_executed as string[])
+                : [],
+              candidates: Array.isArray(evt.candidates)
+                ? (evt.candidates as DiscoveredCandidateDto[])
+                : [],
+              model_used: typeof evt.model_used === "string" ? evt.model_used : null,
+            };
+            const nowIso = new Date().toISOString();
+            setResult(freshResult);
+            setResultSavedAt(nowIso);
+            writeDiscoveryCache(noticeId, {
+              result: freshResult,
+              savedAt: nowIso,
+              openedSlugs,
+              importStatusBySlug,
+            });
           }
         }
-      }
+      );
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Falha ao buscar provas no MCP.";
       setError(msg);

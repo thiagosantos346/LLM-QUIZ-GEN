@@ -10,8 +10,6 @@ from typing import Any
 
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.domain import ILlmJsonGatewayPort, LlmProfile, PipelineRole
-from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
-from src.infrastructure.llm.openai_vision import OpenAiCompatibleClientFactory
 
 _TRAILING_CONNECTOR_RE = re.compile(
     r"(?:,|\b(?:de|da|do|das|dos|e|ou|em|na|no|nas|nos|à|ao|aos|às|a|o|as|os|"
@@ -161,13 +159,10 @@ class LlmSyllabusStructurerService:
         self,
         *,
         role_router: RoleBasedLlmRouter,
-        llm_gateway: ILlmJsonGatewayPort | None = None,
-        client_factory: OpenAiCompatibleClientFactory | None = None,
+        llm_gateway: ILlmJsonGatewayPort,
     ) -> None:
         self._router = role_router
-        self._gateway: ILlmJsonGatewayPort = llm_gateway or LlmJsonGateway(
-            client_factory=client_factory
-        )
+        self._gateway: ILlmJsonGatewayPort = llm_gateway
 
     def _resolve_profile(self) -> LlmProfile | None:
         for role in (PipelineRole.BLIND_SOLVER, PipelineRole.GENERATION):

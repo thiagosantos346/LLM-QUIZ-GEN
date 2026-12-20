@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
 from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 from bs4 import BeautifulSoup, Tag
 
+from src.domain import IOfficialWebResearchPort, OfficialWebSource
 from src.infrastructure.security.url_safety import safe_http_get
 
 logger = logging.getLogger(__name__)
@@ -162,28 +162,6 @@ _EXCLUDED_DOMAINS: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True)
-class OfficialWebSource:
-    title: str
-    url: str
-    domain: str
-    excerpt: str
-    is_official: bool
-
-    def to_chunk(self) -> str:
-        badge = "FONTE OFICIAL" if self.is_official else "REFERÊNCIA TÉCNICA"
-        return f"[{badge} · {self.domain}] {self.title}\nURL: {self.url}\n{self.excerpt}"
-
-    def to_dict(self) -> dict[str, str | bool]:
-        return {
-            "title": self.title,
-            "url": self.url,
-            "domain": self.domain,
-            "excerpt": self.excerpt[:400],
-            "is_official": self.is_official,
-        }
-
-
 def _extract_domain(url: str) -> str:
     try:
         host = urlparse(url).netloc.lower()
@@ -230,7 +208,7 @@ def _extract_clean_page_text(html: str, max_chars: int = 1800) -> str:
     return joined[:max_chars].strip()
 
 
-class OfficialWebResearchService:
+class OfficialWebResearchService(IOfficialWebResearchPort):
     """Searches official/authoritative web documentation to ground questions on emerging topics."""
 
     def __init__(self, timeout_seconds: float = 10.0) -> None:

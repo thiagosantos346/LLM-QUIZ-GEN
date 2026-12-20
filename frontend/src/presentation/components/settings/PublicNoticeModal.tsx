@@ -17,7 +17,7 @@ const fieldCls =
   "w-full rounded-xl bg-slate-50 px-3 py-2 text-sm ring-1 ring-slate-200 focus:outline-none focus:ring-indigo-400";
 
 export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeModalProps) {
-  const { extractor, registerNotice, notices: noticeService } = useServices();
+  const { extractor, registerNotice, notices: noticeService, intelligence } = useServices();
   const [title, setTitle] = useState("");
   const [rawText, setRawText] = useState("");
   const [inspectedId, setInspectedId] = useState<string | null>(notices[0]?.id ?? null);
@@ -40,46 +40,9 @@ export function PublicNoticeModal({ notices, onChanged, onClose }: PublicNoticeM
       total: 0,
     });
     try {
-      const resp = await fetch(
-        `/api/v1/public-notices/${encodeURIComponent(noticeId)}/restructure?stream=true`,
-        { method: "POST" }
-      );
-      if (!resp.ok) {
-        const body = (await resp.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail ?? `Erro HTTP ${resp.status}`);
-      }
-      const reader = resp.body?.getReader();
-      if (reader) {
-        const decoder = new TextDecoder();
-        let buffer = "";
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            try {
-              const evt = JSON.parse(trimmed) as {
-                percent?: number;
-                stage?: string;
-                current?: number;
-                total?: number;
-              };
-              setRestructureProgress({
-                percent: Math.min(100, Math.max(0, Number(evt.percent ?? 0))),
-                stage: evt.stage ?? "Estruturando com IA…",
-                current: Number(evt.current ?? 0),
-                total: Number(evt.total ?? 0),
-              });
-            } catch {
-              // ignore malformed partial chunk
-            }
-          }
-        }
-      }
+      await intelligence.streamRestructureNotice(noticeId, (evt) => {
+        setRestructureProgress(evt);
+      });
       onChanged();
     } catch (err) {
       if (throwOnError) {

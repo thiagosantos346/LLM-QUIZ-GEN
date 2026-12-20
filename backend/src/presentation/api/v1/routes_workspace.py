@@ -11,9 +11,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from src.application.services.llm_syllabus_structurer import LlmSyllabusStructurerService
-from src.application.services.llm_topic_classifier import LlmQuestionTopicClassifier
-from src.infrastructure.persistence.sqlite_repositories import SqliteQuestionRepository
 from src.presentation.dependencies import ServiceContainer, get_container
 
 router = APIRouter(tags=["workspace"])
@@ -82,7 +79,7 @@ def restructure_public_notice(
     if existing is None:
         raise HTTPException(status_code=404, detail=f"Edital '{notice_id}' não encontrado.")
 
-    structurer = LlmSyllabusStructurerService(role_router=container.role_router)
+    structurer = container.syllabus_structurer
     notice_title = str(existing.get("title", ""))
     raw_text = str(existing.get("raw_text", "") or "")
 
@@ -142,11 +139,7 @@ def get_notice_classifications(
     board: str | None = None,
     container: ServiceContainer = Depends(get_container),
 ) -> dict[str, Any]:
-    classifier = LlmQuestionTopicClassifier(
-        notices_repo=container.notices_repo,
-        question_repo=SqliteQuestionRepository(container.db_path),
-        role_router=container.role_router,
-    )
+    classifier = container.topic_classifier
     try:
         return classifier.get_summary(notice_id, board=board)
     except ValueError as exc:
@@ -159,11 +152,7 @@ def classify_notice_questions(
     payload: ClassifyNoticePayload,
     container: ServiceContainer = Depends(get_container),
 ) -> dict[str, Any]:
-    classifier = LlmQuestionTopicClassifier(
-        notices_repo=container.notices_repo,
-        question_repo=SqliteQuestionRepository(container.db_path),
-        role_router=container.role_router,
-    )
+    classifier = container.topic_classifier
     try:
         return classifier.classify_notice(
             notice_id,
@@ -188,11 +177,7 @@ def match_notice_syllabus_text(
     notice = container.notices_repo.get_by_id(notice_id)
     if notice is None:
         raise HTTPException(status_code=404, detail=f"Edital '{notice_id}' não encontrado.")
-    classifier = LlmQuestionTopicClassifier(
-        notices_repo=container.notices_repo,
-        question_repo=SqliteQuestionRepository(container.db_path),
-        role_router=container.role_router,
-    )
+    classifier = container.topic_classifier
     try:
         return classifier.match_syllabus_text(
             raw_syllabus_text=payload.raw_syllabus_text,

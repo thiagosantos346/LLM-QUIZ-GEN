@@ -11,7 +11,8 @@ from pathlib import Path
 from src.application.services.batch_job_manager import BatchJobManager
 from src.application.services.board_stylometry_service import BoardStylometryService
 from src.application.services.exam_discovery_service import ExamDiscoveryService
-from src.application.services.official_web_research_service import OfficialWebResearchService
+from src.application.services.llm_syllabus_structurer import LlmSyllabusStructurerService
+from src.application.services.llm_topic_classifier import LlmQuestionTopicClassifier
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.application.use_cases.batch_ingestion_use_case import BatchExamIngestionUseCase
 from src.application.use_cases.clear_question_bank_use_case import ClearQuestionBankUseCase
@@ -56,6 +57,7 @@ from src.domain import (
     PipelineRole,
 )
 from src.infrastructure.llm.document_pairing_llm import OpenAiCompatibleDocumentPairingLlm
+from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
 from src.infrastructure.llm.ollama_runtime_adapter import OllamaRuntimeAdapter
 from src.infrastructure.llm.openai_structured_generator import OpenAiCompatibleStructuredGenerator
 from src.infrastructure.llm.openai_vision import OpenAiCompatibleVisionEnricher
@@ -81,6 +83,7 @@ from src.infrastructure.rag.openai_embeddings import (
     OpenAiCompatibleEmbeddingAdapter,
 )
 from src.infrastructure.rag.vector_store import ChromaVectorStoreAdapter
+from src.infrastructure.web.official_web_research_gateway import OfficialWebResearchService
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +123,8 @@ class ServiceContainer:
     knowledge_repo: SqliteKnowledgeRepository
     exam_discovery: ExamDiscoveryService
     board_stylometry: BoardStylometryService
+    syllabus_structurer: LlmSyllabusStructurerService
+    topic_classifier: LlmQuestionTopicClassifier
 
 
 def _resolve_embedder() -> IEmbeddingGatewayPort:
@@ -290,6 +295,7 @@ def build_container(
                 board_stylometry_svc := BoardStylometryService(
                     questions_repo=q_repo,
                     role_router=role_router,
+                    llm_gateway=(llm_json_gw := LlmJsonGateway()),
                 )
             ),
             web_research=OfficialWebResearchService(),
@@ -305,8 +311,19 @@ def build_container(
             role_router=role_router,
             vault_repo=docs_repo,
             upload_documents=upload_docs_uc,
+            llm_gateway=llm_json_gw,
         ),
         board_stylometry=board_stylometry_svc,
+        syllabus_structurer=LlmSyllabusStructurerService(
+            role_router=role_router,
+            llm_gateway=llm_json_gw,
+        ),
+        topic_classifier=LlmQuestionTopicClassifier(
+            notices_repo=notices_repo,
+            question_repo=q_repo,
+            role_router=role_router,
+            llm_gateway=llm_json_gw,
+        ),
     )
 
 

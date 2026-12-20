@@ -3,6 +3,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { OperationProgressBar } from "../shared/OperationProgressBar";
 
@@ -74,6 +75,7 @@ const fieldCls =
   "w-full rounded-xl bg-slate-50 px-3 py-2 text-xs ring-1 ring-slate-200 focus:bg-white focus:outline-none focus:ring-indigo-400";
 
 export function BoardDnaTab() {
+  const { intelligence } = useServices();
   const [boards, setBoards] = useState<readonly BoardOverviewDto[]>([]);
   const [methodologies, setMethodologies] = useState<readonly MethodologyDto[]>([]);
   const [selectedBoard, setSelectedBoard] = useState<string>("FGV");
@@ -95,8 +97,8 @@ export function BoardDnaTab() {
   useEffect(() => {
     let cancelled = false;
     void Promise.all([
-      fetch("/api/v1/board-dna/boards").then((r) => (r.ok ? r.json() : [])),
-      fetch("/api/v1/board-dna/methodologies").then((r) => (r.ok ? r.json() : [])),
+      intelligence.listBoardDnaBoards(),
+      intelligence.listBoardDnaMethodologies(),
     ])
       .then(([bList, mList]) => {
         if (cancelled) return;
@@ -109,7 +111,7 @@ export function BoardDnaTab() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [intelligence]);
 
   const loadBoardProfile = useCallback(
     async (board: string, topic: string, useLlm: boolean) => {
@@ -117,20 +119,11 @@ export function BoardDnaTab() {
       if (useLlm) setLoadingTwinLlm(true);
       else setLoadingProfile(true);
       try {
-        const resp = await fetch("/api/v1/board-dna/profile", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            board,
-            topic: topic.trim() || null,
-            use_llm: useLlm,
-          }),
-        });
-        if (!resp.ok) {
-          const body = (await resp.json().catch(() => ({}))) as { detail?: string };
-          throw new Error(body.detail ?? `Erro HTTP ${resp.status}`);
-        }
-        const data = (await resp.json()) as BoardProfileDto;
+        const data = (await intelligence.getBoardDnaProfile({
+          board,
+          topic: topic.trim() || null,
+          use_llm: useLlm,
+        })) as unknown as BoardProfileDto;
         setProfile(data);
       } catch (e) {
         setProfileError(e instanceof Error ? e.message : "Falha ao analisar estilometria da banca.");
@@ -139,7 +132,7 @@ export function BoardDnaTab() {
         setLoadingTwinLlm(false);
       }
     },
-    []
+    [intelligence]
   );
 
   useEffect(() => {
@@ -151,19 +144,11 @@ export function BoardDnaTab() {
     setXrayResult(null);
     setXrayBusy(true);
     try {
-      const resp = await fetch("/api/v1/board-dna/analyze-question", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question_uid: xrayMode === "uid" ? xrayUid.trim() || null : null,
-          raw_text: xrayMode === "text" ? xrayText.trim() || null : null,
-          board_hint: xrayBoard,
-        }),
-      });
-      const body = (await resp.json().catch(() => ({}))) as QuestionXrayDto & { detail?: string };
-      if (!resp.ok) {
-        throw new Error(body.detail ?? `Erro HTTP ${resp.status}`);
-      }
+      const body = (await intelligence.analyzeQuestionDna({
+        question_uid: xrayMode === "uid" ? xrayUid.trim() || null : null,
+        raw_text: xrayMode === "text" ? xrayText.trim() || null : null,
+        board_hint: xrayBoard,
+      })) as unknown as QuestionXrayDto;
       setXrayResult(body);
     } catch (e) {
       setXrayError(e instanceof Error ? e.message : "Falha ao executar Raio-X da questão.");

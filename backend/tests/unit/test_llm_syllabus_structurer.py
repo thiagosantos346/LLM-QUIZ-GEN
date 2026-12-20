@@ -15,6 +15,7 @@ from src.application.services.llm_syllabus_structurer import (
 )
 from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.domain import LlmProfile
+from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
 from src.infrastructure.persistence.sqlite_repositories import (
     SqliteProviderRepository,
     SqliteRoleRoutingRepository,
@@ -111,7 +112,7 @@ def test_llm_syllabus_structurer_groups_into_clean_thematic_modules(tmp_path: Pa
     ]
     svc = LlmSyllabusStructurerService(
         role_router=router,
-        client_factory=_FakeLlmFactory(expected),  # type: ignore[arg-type]
+        llm_gateway=LlmJsonGateway(client_factory=_FakeLlmFactory(expected)),  # type: ignore[arg-type]
     )
     nodes, method = svc.structure_syllabus(
         notice_id="edital-geral",

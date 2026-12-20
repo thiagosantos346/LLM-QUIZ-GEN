@@ -9,5 +9,6 @@ export * from "./http/HttpQuestionGeneratorGateway";
 export * from "./http/HttpWorkspaceRepositories";
 export * from "./http/HttpLocalLlmGateway";
 export * from "./http/HttpDocumentVaultGateway";
+export * from "./http/HttpIntelligenceGateway";
 export * from "./gateways/FakeQuestionGeneratorGateway";
 export * from "./gateways/FakePdfExtractor";

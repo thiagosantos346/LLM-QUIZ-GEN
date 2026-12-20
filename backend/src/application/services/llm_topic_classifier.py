@@ -19,13 +19,11 @@ from src.application.services.role_based_llm_router import RoleBasedLlmRouter
 from src.domain import (
     ExtractedQuestion,
     ILlmJsonGatewayPort,
+    IPublicNoticeRepository,
     IQuestionRepository,
     LlmProfile,
     PipelineRole,
 )
-from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
-from src.infrastructure.llm.openai_vision import OpenAiCompatibleClientFactory
-from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
 
 _LLM_BATCH_SIZE = 6
 
@@ -117,18 +115,15 @@ class LlmQuestionTopicClassifier:
     def __init__(
         self,
         *,
-        notices_repo: SqlitePublicNoticeRepository,
+        notices_repo: IPublicNoticeRepository,
         question_repo: IQuestionRepository,
         role_router: RoleBasedLlmRouter,
-        llm_gateway: ILlmJsonGatewayPort | None = None,
-        client_factory: OpenAiCompatibleClientFactory | None = None,
+        llm_gateway: ILlmJsonGatewayPort,
     ) -> None:
         self._notices = notices_repo
         self._questions = question_repo
         self._router = role_router
-        self._gateway: ILlmJsonGatewayPort = llm_gateway or LlmJsonGateway(
-            client_factory=client_factory
-        )
+        self._gateway: ILlmJsonGatewayPort = llm_gateway
 
     def _resolve_profile(self) -> LlmProfile:
         for role in (PipelineRole.BLIND_SOLVER, PipelineRole.GENERATION):

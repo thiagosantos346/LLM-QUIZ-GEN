@@ -42,6 +42,7 @@ import {
   HttpDocumentVaultGateway,
   HttpExamAttemptRepository,
   HttpExamQuestionRepository,
+  HttpIntelligenceGateway,
   HttpLocalLlmGateway,
   HttpPdfExtractor,
   HttpProviderConfigRepository,
@@ -59,6 +60,7 @@ import {
   type BatchJobStatusDto,
   type HealthProbeResult,
   type IDocumentVaultGateway,
+  type IIntelligenceGateway,
   type ILocalLlmGateway,
   type ManualPairResponseDto,
   type OrphanKeyDto,
@@ -95,6 +97,7 @@ export interface AppServices {
   readonly ragCurator: HttpRagCuratorGateway;
   readonly localLlm: ILocalLlmGateway;
   readonly vault: IDocumentVaultGateway;
+  readonly intelligence: IIntelligenceGateway;
   readonly isBackendOffline: () => boolean;
   readonly getBackendApiError?: () => string | null;
   readonly probeBackendHealth?: () => Promise<HealthProbeResult>;
@@ -268,6 +271,7 @@ export function createServices(options: CreateServicesOptions = {}): AppServices
     ragCurator: new HttpRagCuratorGateway(),
     localLlm: useHttp ? new HttpLocalLlmGateway() : new InMemoryLocalLlmGateway(),
     vault,
+    intelligence: new HttpIntelligenceGateway(useHttp ? undefined : ""),
     isBackendOffline: () => Boolean(httpQuestions?.isOffline || httpNotices?.isOffline),
     getBackendApiError: () => httpQuestions?.lastApiError ?? httpNotices?.lastApiError ?? null,
     probeBackendHealth: useHttp ? () => checkBackendHealthDetailed() : undefined,

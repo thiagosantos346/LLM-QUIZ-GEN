@@ -17,7 +17,6 @@ from src.domain import (
     IQuestionRepository,
     PipelineRole,
 )
-from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
 
 logger = logging.getLogger(__name__)
 
@@ -413,11 +412,11 @@ class BoardStylometryService:
         *,
         questions_repo: IQuestionRepository,
         role_router: RoleBasedLlmRouter,
-        llm_gateway: ILlmJsonGatewayPort | None = None,
+        llm_gateway: ILlmJsonGatewayPort,
     ) -> None:
         self._questions = questions_repo
         self._router = role_router
-        self._llm: ILlmJsonGatewayPort = llm_gateway or LlmJsonGateway()
+        self._llm: ILlmJsonGatewayPort = llm_gateway
 
     @staticmethod
     def list_methodologies() -> list[dict[str, Any]]:

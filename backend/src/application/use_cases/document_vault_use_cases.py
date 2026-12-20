@@ -34,15 +34,15 @@ from src.domain import (
     ExamAnswerPair,
     ExamCategorySection,
     ExtractedQuestion,
+    IAnswerKeyParserPort,
     IDocumentPairingLlmPort,
     IDocumentParserPort,
     IDocumentVaultRepository,
+    IPublicNoticeRepository,
     IQuestionRepository,
     StoredPdfDocument,
     SyllabusTopicQuery,
 )
-from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
-from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
 
 
 def _safe_filename(filename: str) -> str:
@@ -591,9 +591,9 @@ class ExtractPairQuestionsUseCase:
         self,
         repo: IDocumentVaultRepository,
         pdf_parser: IDocumentParserPort,
-        answer_key_parser: PdfAnswerKeyParser,
+        answer_key_parser: IAnswerKeyParserPort,
         questions_repo: IQuestionRepository,
-        notices_repo: SqlitePublicNoticeRepository,
+        notices_repo: IPublicNoticeRepository,
         rag_index: IndexQuestionsForRagUseCase,
         rag_match: MapSyllabusToQuestionsUseCase,
         assets_dir: Path,

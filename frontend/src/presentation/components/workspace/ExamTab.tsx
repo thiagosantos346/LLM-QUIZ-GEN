@@ -114,6 +114,7 @@ function ExamReport({
   onNewExam: () => void;
   onRestoreWorkspace: () => void;
 }) {
+  const { intelligence } = useServices();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const totalPct = result.total > 0 ? Math.round((result.score / result.total) * 100) : 0;
   return (
@@ -307,6 +308,7 @@ function Runner({
   const [result, setResult] = useState<SessionResult | null>(null);
   const [remaining, setRemaining] = useState(session.remainingSeconds());
   const [paused, setPaused] = useState(session.isPaused);
+  const { intelligence } = useServices();
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [strategyOpen, setStrategyOpen] = useState(false);
   const [boardStrategies, setBoardStrategies] = useState<
@@ -342,12 +344,8 @@ function Runner({
   useEffect(() => {
     if (result || !strategyOpen || boardStrategies[currentBoard]) return;
     let cancelled = false;
-    void fetch("/api/v1/board-dna/profile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ board: currentBoard, use_llm: false }),
-    })
-      .then((r) => (r.ok ? r.json() : null))
+    void intelligence
+      .getBoardDnaProfile({ board: currentBoard, use_llm: false })
       .then((data) => {
         if (!cancelled && data) {
           setBoardStrategies((prev) => ({
@@ -369,7 +367,7 @@ function Runner({
     return () => {
       cancelled = true;
     };
-  }, [result, strategyOpen, currentBoard, boardStrategies]);
+  }, [result, strategyOpen, currentBoard, boardStrategies, intelligence]);
 
   const rerender = () => setTick((t) => t + 1);
 
@@ -673,7 +671,7 @@ export function ExamTab({
   notices,
   onAttemptRecorded,
 }: ExamTabProps) {
-  const { buildExam, exam, syllabus, questions, recordAttempt } = useServices();
+  const { buildExam, exam, syllabus, questions, recordAttempt, intelligence } = useServices();
   const [selectedNoticeId, setSelectedNoticeId] = useState<string>("");
   const [selectionMode, setSelectionMode] = useState<"topics" | "syllabus_text">("topics");
   const [selectedTopics, setSelectedTopics] = useState<readonly string[]>([]);
@@ -721,7 +719,6 @@ export function ExamTab({
       return;
     }
     const noticeId = selectedNotice.id;
-    const qs = board ? `?board=${encodeURIComponent(board)}` : "";
     const applyData = (data: Record<string, unknown>) => {
       const entries = Object.entries(
         ((data.classifications as Record<string, string | null> | undefined) ?? {})
@@ -738,12 +735,8 @@ export function ExamTab({
 
     const loadAndAutoClassify = async () => {
       try {
-        const res = await fetch(
-          `/api/v1/public-notices/${encodeURIComponent(noticeId)}/classifications${qs}`
-        );
-        if (!res.ok) return;
-        const data = (await res.json()) as Record<string, unknown>;
-        if (cancelled) return;
+        const data = await intelligence.getNoticeClassifications(noticeId, board || null);
+        if (!data || cancelled) return;
         applyData(data);
 
         // Automatically classify ALL pending questions in smooth live batches (120/batch)
@@ -752,26 +745,22 @@ export function ExamTab({
           setClassifying(true);
           try {
             while (!cancelled && pendingCount > 0) {
-              const clsRes = await fetch(
-                `/api/v1/public-notices/${encodeURIComponent(noticeId)}/classify`,
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    board: board || null,
-                    batch_limit: 120,
-                    force: false,
-                  }),
+              let clsData: Record<string, unknown>;
+              try {
+                clsData = await intelligence.classifyNoticeQuestions(noticeId, {
+                  board: board || null,
+                  batch_limit: 120,
+                  force: false,
+                });
+              } catch (err) {
+                if (!cancelled) {
+                  setClsError(
+                    err instanceof Error ? err.message : "Falha ao classificar com IA."
+                  );
                 }
-              );
-              const clsData = (await clsRes.json().catch(() => null)) as Record<string, unknown> | null;
-              if (cancelled) break;
-              if (!clsRes.ok || !clsData) {
-                setClsError(
-                  String(clsData?.detail ?? `Falha HTTP ${clsRes.status} ao classificar com IA.`)
-                );
                 break;
               }
+              if (cancelled) break;
               applyData(clsData);
               const nextPending = Number(clsData.pending_count ?? 0);
               const newly = Number(clsData.newly_classified ?? 0);
@@ -791,7 +780,7 @@ export function ExamTab({
     return () => {
       cancelled = true;
     };
-  }, [selectedNotice, board, bankRevision]);
+  }, [selectedNotice, board, bankRevision, intelligence]);
 
   const runLlmClassification = async (force = false) => {
     if (!selectedNotice) return;
@@ -803,26 +792,21 @@ export function ExamTab({
     let retries = 0;
     try {
       while (remaining > 0) {
-        const res = await fetch(
-          `/api/v1/public-notices/${encodeURIComponent(noticeId)}/classify`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              board: board || null,
-              batch_limit: 120,
-              force: force && isFirst,
-            }),
-          }
-        );
-        isFirst = false;
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data) {
+        let data: Record<string, unknown>;
+        try {
+          data = await intelligence.classifyNoticeQuestions(noticeId, {
+            board: board || null,
+            batch_limit: 120,
+            force: force && isFirst,
+          });
+          isFirst = false;
+        } catch (err) {
+          isFirst = false;
           if (retries < 1) {
             retries += 1;
             continue;
           }
-          throw new Error(data?.detail || `Falha HTTP ${res.status} ao classificar com IA.`);
+          throw err;
         }
         retries = 0;
         const entries = Object.entries(

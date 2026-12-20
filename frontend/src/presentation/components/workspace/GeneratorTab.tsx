@@ -53,7 +53,7 @@ export function GeneratorTab({
   onAudit,
   onBankChanged,
 }: GeneratorTabProps) {
-  const { generate, styles, vault } = useServices();
+  const { generate, styles, vault, intelligence } = useServices();
   const [mode, setMode] = useState<DualMode>("EDITAL_TOPIC");
   const [board, setBoard] = useState<BoardId>("FGV");
   const [bloom, setBloom] = useState<BloomLevel>("apply");
@@ -102,14 +102,14 @@ export function GeneratorTab({
     void vault.listPendingReview().then((items) => {
       if (!cancelled) setPendingItems(items);
     });
-    void fetch("/api/v1/board-dna/methodologies")
-      .then((r) => (r.ok ? r.json() : []))
+    void intelligence
+      .listBoardDnaMethodologies()
       .then((list) => {
         if (!cancelled && Array.isArray(list) && list.length > 0) {
-          setMethodologies(list);
-          const defaults = list
-            .filter((m: { default_enabled?: boolean }) => m.default_enabled)
-            .map((m: { id: string }) => m.id);
+          setMethodologies(list as typeof methodologies);
+          const defaults = (list as Array<{ id: string; default_enabled?: boolean }>)
+            .filter((m) => m.default_enabled)
+            .map((m) => m.id);
           if (defaults.length > 0) setSelectedMethods(defaults);
         }
       })
@@ -119,7 +119,7 @@ export function GeneratorTab({
     return () => {
       cancelled = true;
     };
-  }, [vault]);
+  }, [vault, intelligence]);
 
   const activeTopicTitle = useMemo(() => {
     if (mode === "CUSTOM_PROMPT") return customPrompt.trim().slice(0, 80);
@@ -129,16 +129,12 @@ export function GeneratorTab({
 
   useEffect(() => {
     let cancelled = false;
-    void fetch("/api/v1/board-dna/profile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    void intelligence
+      .getBoardDnaProfile({
         board,
         topic: activeTopicTitle || null,
         use_llm: false,
-      }),
-    })
-      .then((r) => (r.ok ? r.json() : null))
+      })
       .then((data) => {
         if (!cancelled && data) {
           setStyleCoverage({
@@ -155,7 +151,7 @@ export function GeneratorTab({
     return () => {
       cancelled = true;
     };
-  }, [board, activeTopicTitle]);
+  }, [board, activeTopicTitle, intelligence]);
 
   const toggleMethodology = (id: string) => {
     setSelectedMethods((prev) =>

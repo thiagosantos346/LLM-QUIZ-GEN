@@ -17,6 +17,7 @@ from src.domain import (
     LatexText,
     LlmProfile,
 )
+from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
 from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
 from src.infrastructure.persistence.sqlite_repositories import (
     SqliteProviderRepository,
@@ -158,7 +159,7 @@ def test_llm_question_topic_classifier_two_stage_subtopics_and_jurisdiction_guar
         notices_repo=notices,
         question_repo=questions,
         role_router=router,
-        client_factory=fake_factory,  # type: ignore[arg-type]
+        llm_gateway=LlmJsonGateway(client_factory=fake_factory),  # type: ignore[arg-type]
     )
 
     res = classifier.classify_notice("edital-tcego", board="FGV", batch_limit=20)
@@ -299,7 +300,7 @@ def test_llm_classifier_two_step_discipline_prompt_and_alternatives_sample(
         notices_repo=notices,
         question_repo=questions,
         role_router=router,
-        client_factory=factory,  # type: ignore[arg-type]
+        llm_gateway=LlmJsonGateway(client_factory=factory),  # type: ignore[arg-type]
     )
 
     res = classifier.classify_notice("edital-adm", board="FCC", batch_limit=20)

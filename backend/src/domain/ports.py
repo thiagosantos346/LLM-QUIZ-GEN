@@ -95,7 +95,23 @@ class IWebParserPort(ABC):
 
 class IAnswerKeyParserPort(ABC):
     @abstractmethod
-    def parse(self, content: str) -> dict[int, AnswerKeyEntry]: ...
+    def parse(
+        self,
+        content: str,
+        *,
+        is_cebraspe: bool | None = None,
+    ) -> dict[int, AnswerKeyEntry]: ...
+
+    @abstractmethod
+    def parse_pdf_bytes(
+        self,
+        pdf_bytes: bytes,
+        *,
+        target_role: str | None = None,
+        exam_filename: str | None = None,
+        exam_header: str | None = None,
+        is_cebraspe: bool | None = None,
+    ) -> dict[int, AnswerKeyEntry]: ...
 
 
 class IVisionEnricherPort(ABC):
@@ -294,3 +310,71 @@ class IExamDiscoveryMcpPort(ABC):
 
     @abstractmethod
     def download_exam_pdfs(self, exam: DiscoveredExam) -> ExamDownloadResult: ...
+
+
+class IPublicNoticeRepository(ABC):
+    """Port for persisting public notices (editais) and their LLM topic classifications."""
+
+    @abstractmethod
+    def list_all(self) -> list[dict[str, Any]]: ...
+
+    @abstractmethod
+    def save(self, notice: dict[str, Any]) -> dict[str, Any]: ...
+
+    @abstractmethod
+    def delete(self, notice_id: str) -> None: ...
+
+    @abstractmethod
+    def get_by_id(self, notice_id: str) -> dict[str, Any] | None: ...
+
+    @abstractmethod
+    def get_classifications(self, notice_id: str) -> dict[str, str | None]: ...
+
+    @abstractmethod
+    def save_classifications(
+        self,
+        notice_id: str,
+        mapping: dict[str, str | None],
+        model_name: str,
+        classified_at: str,
+    ) -> None: ...
+
+    @abstractmethod
+    def clear_classifications(self, notice_id: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class OfficialWebSource:
+    """Authoritative web documentation excerpt fetched for question grounding."""
+
+    title: str
+    url: str
+    domain: str
+    excerpt: str
+    is_official: bool = True
+
+    def to_chunk(self) -> str:
+        badge = "FONTE OFICIAL" if self.is_official else "REFERÊNCIA TÉCNICA"
+        return f"[{badge} · {self.domain}] {self.title}\nURL: {self.url}\n{self.excerpt}"
+
+    def to_dict(self) -> dict[str, str | bool]:
+        return {
+            "title": self.title,
+            "url": self.url,
+            "domain": self.domain,
+            "excerpt": self.excerpt[:400],
+            "is_official": self.is_official,
+        }
+
+
+class IOfficialWebResearchPort(ABC):
+    """Port for researching official technical/legal documentation on the web."""
+
+    @abstractmethod
+    def research_topic(
+        self,
+        *,
+        topic: str,
+        discipline: str | None = None,
+        max_sources: int = 3,
+    ) -> list[OfficialWebSource]: ...

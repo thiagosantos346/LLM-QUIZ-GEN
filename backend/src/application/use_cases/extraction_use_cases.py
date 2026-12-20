@@ -19,6 +19,7 @@ from src.domain import (
     AssetReference,
     BoardMetadata,
     ExtractedQuestion,
+    IAnswerKeyParserPort,
     IDocumentParserPort,
     ILlmProfileRepository,
     IQuestionRepository,
@@ -27,7 +28,6 @@ from src.domain import (
     LlmProfile,
     ParsedPage,
 )
-from src.infrastructure.parsers.answer_key_parser import PdfAnswerKeyParser
 
 
 def _new_exam_uid() -> str:
@@ -38,7 +38,7 @@ class ExtractExamFromPdfUseCase:
     def __init__(
         self,
         pdf_parser: IDocumentParserPort,
-        answer_key_parser: PdfAnswerKeyParser,
+        answer_key_parser: IAnswerKeyParserPort,
         questions: IQuestionRepository,
         providers: ILlmProfileRepository,
         vision_enricher: IVisionEnricherPort,
@@ -142,7 +142,7 @@ class ExtractExamFromUrlUseCase:
     def __init__(
         self,
         web_parser: IWebParserPort,
-        answer_key_parser: PdfAnswerKeyParser,
+        answer_key_parser: IAnswerKeyParserPort,
         questions: IQuestionRepository,
         on_saved: Callable[[], object] | None = None,
     ) -> None:

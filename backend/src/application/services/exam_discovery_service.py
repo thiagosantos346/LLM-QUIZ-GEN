@@ -17,11 +17,10 @@ from src.domain import (
     IDocumentVaultRepository,
     IExamDiscoveryMcpPort,
     ILlmJsonGatewayPort,
+    IPublicNoticeRepository,
     LlmProfile,
     PipelineRole,
 )
-from src.infrastructure.llm.llm_json_gateway import LlmJsonGateway
-from src.infrastructure.persistence.sqlite_app_state_repository import SqlitePublicNoticeRepository
 
 logger = logging.getLogger(__name__)
 
@@ -81,18 +80,18 @@ class ExamDiscoveryService:
         self,
         *,
         mcp_port: IExamDiscoveryMcpPort,
-        notices_repo: SqlitePublicNoticeRepository,
+        notices_repo: IPublicNoticeRepository,
         role_router: RoleBasedLlmRouter,
         vault_repo: IDocumentVaultRepository,
         upload_documents: UploadDocumentsUseCase,
-        llm_gateway: ILlmJsonGatewayPort | None = None,
+        llm_gateway: ILlmJsonGatewayPort,
     ) -> None:
         self._mcp = mcp_port
         self._notices = notices_repo
         self._router = role_router
         self._vault_repo = vault_repo
         self._upload_documents = upload_documents
-        self._llm: ILlmJsonGatewayPort = llm_gateway or LlmJsonGateway()
+        self._llm: ILlmJsonGatewayPort = llm_gateway
 
     def analyze_notice_gaps(
         self,
