@@ -29,6 +29,7 @@ from src.domain import (
     ProviderKind,
     QuestionStatus,
 )
+from src.infrastructure.security.secret_box import SecretBox
 
 logger = logging.getLogger(__name__)
 
@@ -450,6 +451,7 @@ _DEFAULT_PROFILES = (
 class SqliteProviderRepository(ILlmProfileRepository):
     def __init__(self, db_path: Path, seed_defaults: bool = True) -> None:
         self._db_path = db_path
+        self._secrets = SecretBox(db_path.parent / ".secret.key")
         init_sqlite_db(db_path)
         if seed_defaults and not self.list_all():
             for profile in _DEFAULT_PROFILES:
@@ -487,7 +489,7 @@ class SqliteProviderRepository(ILlmProfileRepository):
                     profile.name,
                     profile.kind,
                     profile.base_url.rstrip("/"),
-                    profile.api_key,
+                    self._secrets.encrypt(profile.api_key),
                     profile.model_id,
                     profile.role,
                     1 if profile.is_active else 0,
@@ -516,7 +518,7 @@ class SqliteProviderRepository(ILlmProfileRepository):
             name=str(row["name"]),
             kind=kind,
             base_url=str(row["base_url"]),
-            api_key=str(row["api_key"]),
+            api_key=self._secrets.decrypt(str(row["api_key"])),
             model_id=str(row["model_id"]),
             role=role,
             is_active=bool(row["is_active"]),

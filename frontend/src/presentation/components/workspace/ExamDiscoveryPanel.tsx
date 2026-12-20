@@ -2,138 +2,25 @@
 
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { PublicNotice } from "@/domain";
 import type { StoredPdfDocumentDto } from "@/infrastructure";
 import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { OperationProgressBar } from "../shared/OperationProgressBar";
-
-type DiscoveryMode = "fill_gaps" | "enrich" | "custom";
-
-type GapStatusFilter = "ALL" | "GAP" | "LOW";
-
-interface GapAxisGroup {
-  readonly axisTitle: string;
-  readonly totalInAxis: number;
-  readonly gapCount: number;
-  readonly lowCount: number;
-  readonly items: readonly TopicGapDto[];
-}
-
-interface TopicGapDto {
-  readonly topic_id: string;
-  readonly title: string;
-  readonly parent_title: string | null;
-  readonly question_count: number;
-  readonly status: "GAP" | "LOW" | "COVERED";
-}
-
-interface NoticeGapReportDto {
-  readonly notice_id: string;
-  readonly notice_title: string;
-  readonly total_topics: number;
-  readonly gap_count: number;
-  readonly low_count: number;
-  readonly covered_count: number;
-  readonly topics: readonly TopicGapDto[];
-}
-
-interface DiscoveredCandidateDto {
-  readonly external_id: string;
-  readonly slug: string;
-  readonly title: string;
-  readonly organization: string;
-  readonly year: number | null;
-  readonly board: string;
-  readonly page_url: string;
-  readonly relevance_score: number;
-  readonly relevance_reason: string;
-  readonly target_topics: readonly string[];
-  readonly already_in_vault: boolean;
-}
-
-interface DiscoveryResultDto {
-  readonly notice_id: string;
-  readonly notice_title: string;
-  readonly queries_executed: readonly string[];
-  readonly candidates: readonly DiscoveredCandidateDto[];
-  readonly model_used?: string | null;
-}
-
-interface ImportFeedback {
-  readonly status: "imported" | "error";
-  readonly detail: string;
-  readonly paired?: boolean;
-}
-
-function classifyExamAndKeyPair(
-  docs: readonly StoredPdfDocumentDto[]
-): { exam: StoredPdfDocumentDto; key: StoredPdfDocumentDto } | null {
-  if (docs.length !== 2) return null;
-  const [a, b] = docs as [StoredPdfDocumentDto, StoredPdfDocumentDto];
-  if (a.detected_kind === "EXAM" && b.detected_kind === "ANSWER_KEY") return { exam: a, key: b };
-  if (b.detected_kind === "EXAM" && a.detected_kind === "ANSWER_KEY") return { exam: b, key: a };
-  const isKeyName = (name: string) => /gabarit|\bgab\b/i.test(name);
-  if (isKeyName(a.filename) && !isKeyName(b.filename)) return { exam: b, key: a };
-  if (isKeyName(b.filename) && !isKeyName(a.filename)) return { exam: a, key: b };
-  if (a.page_count !== b.page_count) {
-    return a.page_count > b.page_count ? { exam: a, key: b } : { exam: b, key: a };
-  }
-  return null;
-}
-
-interface DiscoveryCacheEntry {
-  readonly result: DiscoveryResultDto;
-  readonly savedAt: string;
-  readonly openedSlugs: Record<string, boolean>;
-  readonly importStatusBySlug: Record<string, ImportFeedback>;
-}
-
-const DISCOVERY_CACHE_PREFIX = "llm-quiz-gen:mcp-discovery:v1:";
-
-function readDiscoveryCache(noticeId: string): DiscoveryCacheEntry | null {
-  if (!noticeId || typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(`${DISCOVERY_CACHE_PREFIX}${noticeId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<DiscoveryCacheEntry>;
-    if (!parsed.result || !Array.isArray(parsed.result.candidates)) return null;
-    return {
-      result: parsed.result,
-      savedAt: typeof parsed.savedAt === "string" ? parsed.savedAt : "",
-      openedSlugs:
-        parsed.openedSlugs && typeof parsed.openedSlugs === "object" ? parsed.openedSlugs : {},
-      importStatusBySlug:
-        parsed.importStatusBySlug && typeof parsed.importStatusBySlug === "object"
-          ? parsed.importStatusBySlug
-          : {},
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeDiscoveryCache(noticeId: string, entry: DiscoveryCacheEntry): void {
-  if (!noticeId || typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(`${DISCOVERY_CACHE_PREFIX}${noticeId}`, JSON.stringify(entry));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function formatSavedTimestamp(iso: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("pt-BR", {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+import { DiscoveryGapsTree } from "./discovery/DiscoveryGapsTree";
+import {
+  classifyExamAndKeyPair,
+  formatSavedTimestamp,
+  readDiscoveryCache,
+  writeDiscoveryCache,
+  type DiscoveredCandidateDto,
+  type DiscoveryMode,
+  type DiscoveryResultDto,
+  type GapAxisGroup,
+  type ImportFeedback,
+  type NoticeGapReportDto,
+} from "./discovery/discoveryModels";
 
 const BOARD_OPTIONS = ["FGV", "FCC", "CEBRASPE", "VUNESP", "IBFC", "FUMARC"] as const;
 
@@ -159,9 +46,6 @@ export function ExamDiscoveryPanel({
 
   const [gapReport, setGapReport] = useState<NoticeGapReportDto | null>(null);
   const [loadingGaps, setLoadingGaps] = useState(false);
-  const [gapFilter, setGapFilter] = useState<GapStatusFilter>("ALL");
-  const [gapSearch, setGapSearch] = useState("");
-  const [expandedAxes, setExpandedAxes] = useState<Record<string, boolean>>({});
 
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<{
@@ -179,7 +63,6 @@ export function ExamDiscoveryPanel({
   );
   const [importStatusBySlug, setImportStatusBySlug] = useState<Record<string, ImportFeedback>>({});
 
-  // Sync noticeId if notices list arrives asynchronously
   useEffect(() => {
     if (!noticeId && notices[0]?.id) {
       setNoticeId(notices[0].id);
@@ -209,9 +92,6 @@ export function ExamDiscoveryPanel({
 
   useEffect(() => {
     setSelectedTopicIds([]);
-    setGapFilter("ALL");
-    setGapSearch("");
-    setExpandedAxes({});
     const cached = readDiscoveryCache(noticeId);
     if (cached) {
       setResult(cached.result);
@@ -227,7 +107,6 @@ export function ExamDiscoveryPanel({
     void loadGaps(noticeId);
   }, [noticeId, loadGaps]);
 
-  // Persist discovery result & per-card status whenever updated
   useEffect(() => {
     if (!noticeId || !result) return;
     writeDiscoveryCache(noticeId, {
@@ -261,10 +140,6 @@ export function ExamDiscoveryPanel({
       for (const id of ids) next.add(id);
       return Array.from(next);
     });
-  };
-
-  const toggleAxisCollapse = (axisTitle: string) => {
-    setExpandedAxes((prev) => ({ ...prev, [axisTitle]: !prev[axisTitle] }));
   };
 
   const handleSearch = async () => {
@@ -341,7 +216,6 @@ export function ExamDiscoveryPanel({
       let detail = "";
       let paired = false;
 
-      // Combine with a previously uploaded single file on this same card if present
       const previousSingle = pendingDocBySlug[slug];
       const candidateDocs: readonly StoredPdfDocumentDto[] =
         uploaded.length === 1 && previousSingle && previousSingle.id !== uploaded[0]!.id
@@ -408,68 +282,6 @@ export function ExamDiscoveryPanel({
       onNotify?.("error", msg);
     } finally {
       setImportingSlug(null);
-    }
-  };
-
-  const gapTopics = useMemo(
-    () => (gapReport?.topics ?? []).filter((t) => t.status !== "COVERED"),
-    [gapReport]
-  );
-
-  const groupedGaps = useMemo<readonly GapAxisGroup[]>(() => {
-    const allTopics = gapReport?.topics ?? [];
-    const totalByAxis = new Map<string, number>();
-    for (const t of allTopics) {
-      const axis = (t.parent_title ?? t.title).trim();
-      totalByAxis.set(axis, (totalByAxis.get(axis) ?? 0) + 1);
-    }
-
-    const q = gapSearch.trim().toLowerCase();
-    const map = new Map<string, TopicGapDto[]>();
-    for (const t of gapTopics) {
-      if (gapFilter !== "ALL" && t.status !== gapFilter) continue;
-      const axis = (t.parent_title ?? t.title).trim();
-      if (q && !axis.toLowerCase().includes(q) && !t.title.toLowerCase().includes(q)) {
-        continue;
-      }
-      const list = map.get(axis);
-      if (list) list.push(t);
-      else map.set(axis, [t]);
-    }
-
-    const groups: GapAxisGroup[] = [];
-    for (const [axisTitle, items] of map.entries()) {
-      const gapCount = items.filter((i) => i.status === "GAP").length;
-      const lowCount = items.filter((i) => i.status === "LOW").length;
-      const sortedItems = [...items].sort(
-        (a, b) => a.question_count - b.question_count || a.title.localeCompare(b.title)
-      );
-      groups.push({
-        axisTitle,
-        totalInAxis: totalByAxis.get(axisTitle) ?? items.length,
-        gapCount,
-        lowCount,
-        items: sortedItems,
-      });
-    }
-    return groups.sort(
-      (a, b) =>
-        b.gapCount - a.gapCount ||
-        b.items.length - a.items.length ||
-        a.axisTitle.localeCompare(b.axisTitle)
-    );
-  }, [gapReport, gapTopics, gapFilter, gapSearch]);
-
-  const allExpanded =
-    groupedGaps.length > 0 && groupedGaps.every((g) => Boolean(expandedAxes[g.axisTitle]));
-
-  const toggleAllCollapse = () => {
-    if (allExpanded) {
-      setExpandedAxes({});
-    } else {
-      const next: Record<string, boolean> = {};
-      for (const g of groupedGaps) next[g.axisTitle] = true;
-      setExpandedAxes(next);
     }
   };
 
@@ -589,195 +401,15 @@ export function ExamDiscoveryPanel({
             />
           </label>
         ) : (
-          <div className="space-y-2.5 rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-slate-800">
-                  {loadingGaps
-                    ? "Analisando lacunas do edital…"
-                    : gapTopics.length > 0
-                      ? `Tópicos prioritários sem cobertura suficiente (${gapTopics.length} em ${groupedGaps.length} eixo(s))`
-                      : "Todos os tópicos possuem ≥ 5 questões — você ainda pode enriquecer o banco!"}
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
-                {groupedGaps.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={toggleAllCollapse}
-                    className="text-[11px] font-medium text-slate-600 hover:text-indigo-700 hover:underline"
-                  >
-                    {allExpanded ? "Recolher eixos" : "Expandir eixos"}
-                  </button>
-                )}
-                {selectedTopicIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedTopicIds([])}
-                    className="text-[11px] font-semibold text-indigo-600 hover:underline"
-                  >
-                    Limpar seleção ({selectedTopicIds.length})
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {gapTopics.length > 0 && (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrar cobertura">
-                    {(
-                      [
-                        { id: "ALL", label: `Todos (${gapTopics.length})` },
-                        {
-                          id: "GAP",
-                          label: `Sem questões 0q (${gapTopics.filter((t) => t.status === "GAP").length})`,
-                        },
-                        {
-                          id: "LOW",
-                          label: `Baixa <5q (${gapTopics.filter((t) => t.status === "LOW").length})`,
-                        },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setGapFilter(f.id)}
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
-                          gapFilter === f.id
-                            ? "bg-indigo-600 text-white"
-                            : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="search"
-                    aria-label="Filtrar eixo ou subtópico"
-                    value={gapSearch}
-                    onChange={(e) => setGapSearch(e.target.value)}
-                    placeholder="Filtrar eixo ou subtópico…"
-                    className="w-full rounded-xl bg-white px-2.5 py-1 text-[11px] text-slate-700 ring-1 ring-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-indigo-400 sm:w-56"
-                  />
-                </div>
-
-                {groupedGaps.length === 0 ? (
-                  <p className="rounded-xl bg-white px-3 py-3 text-center text-[11px] text-slate-500 ring-1 ring-slate-200">
-                    Nenhum eixo ou subtópico corresponde ao filtro atual.
-                  </p>
-                ) : (
-                  <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                    {groupedGaps.map((group) => {
-                      const isExpanded =
-                        gapSearch.trim().length > 0 || Boolean(expandedAxes[group.axisTitle]);
-                      const isCollapsed = !isExpanded;
-                      const selectedInGroup = group.items.filter((t) =>
-                        selectedTopicIds.includes(t.topic_id)
-                      ).length;
-                      const allGroupSelected =
-                        group.items.length > 0 && selectedInGroup === group.items.length;
-
-                      return (
-                        <div
-                          key={group.axisTitle}
-                          className="overflow-hidden rounded-xl bg-white ring-1 ring-slate-200"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100/70 px-3 py-2">
-                            <div className="flex min-w-0 flex-1 items-center gap-2">
-                              <input
-                                type="checkbox"
-                                aria-label={`Selecionar todos os subtópicos de ${group.axisTitle}`}
-                                checked={allGroupSelected}
-                                ref={(el) => {
-                                  if (el) {
-                                    el.indeterminate =
-                                      selectedInGroup > 0 && selectedInGroup < group.items.length;
-                                  }
-                                }}
-                                onChange={() => toggleAxisGroup(group)}
-                                className="shrink-0 accent-indigo-600"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => toggleAxisCollapse(group.axisTitle)}
-                                aria-expanded={!isCollapsed}
-                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                              >
-                                <MaterialIcon
-                                  name={isCollapsed ? "chevron_right" : "expand_more"}
-                                  className="shrink-0 text-base text-slate-500"
-                                />
-                                <span className="truncate text-xs font-bold text-slate-800" title={group.axisTitle}>
-                                  {group.axisTitle}
-                                </span>
-                              </button>
-                            </div>
-                            <div className="flex shrink-0 flex-wrap items-center gap-1 text-[10px] font-semibold">
-                              {group.gapCount > 0 && (
-                                <span className="rounded-full bg-red-50 px-2 py-0.5 text-red-700 ring-1 ring-red-200">
-                                  {group.gapCount} sem questões
-                                </span>
-                              )}
-                              {group.lowCount > 0 && (
-                                <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-800 ring-1 ring-amber-200">
-                                  {group.lowCount} baixa
-                                </span>
-                              )}
-                              <span className="rounded-full bg-white px-2 py-0.5 text-slate-500 ring-1 ring-slate-200">
-                                {group.items.length}/{group.totalInAxis} pendente(s)
-                              </span>
-                            </div>
-                          </div>
-
-                          {!isCollapsed && (
-                            <ul className="divide-y divide-slate-100 border-t border-slate-100 pl-5">
-                              {group.items.map((t) => {
-                                const checked = selectedTopicIds.includes(t.topic_id);
-                                return (
-                                  <li key={t.topic_id}>
-                                    <label
-                                      className={`flex cursor-pointer items-start justify-between gap-2 px-3 py-1.5 text-[11px] transition ${
-                                        checked
-                                          ? "bg-indigo-50/70 font-semibold text-indigo-950"
-                                          : "hover:bg-slate-50"
-                                      }`}
-                                    >
-                                      <span className="flex min-w-0 items-start gap-2">
-                                        <input
-                                          type="checkbox"
-                                          checked={checked}
-                                          onChange={() => toggleTopic(t.topic_id)}
-                                          className="mt-0.5 shrink-0 accent-indigo-600"
-                                        />
-                                        <span className="leading-snug text-slate-700">
-                                          {t.title}
-                                        </span>
-                                      </span>
-                                      <span
-                                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ring-1 ${
-                                          t.status === "GAP"
-                                            ? "bg-red-50 text-red-700 ring-red-200"
-                                            : "bg-amber-50 text-amber-800 ring-amber-200"
-                                        }`}
-                                      >
-                                        {t.question_count}q
-                                      </span>
-                                    </label>
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+          <DiscoveryGapsTree
+            key={noticeId}
+            allTopics={gapReport?.topics ?? []}
+            loading={loadingGaps}
+            selectedTopicIds={selectedTopicIds}
+            onToggleTopic={toggleTopic}
+            onToggleAxisGroup={toggleAxisGroup}
+            onClearSelection={() => setSelectedTopicIds([])}
+          />
         )}
 
         <div className="flex flex-wrap items-center gap-3">

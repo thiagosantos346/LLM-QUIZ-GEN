@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from src.domain import AnswerKeyEntry, ExtractedQuestion, GeneratedQuestionDraft
@@ -100,11 +100,14 @@ def clear_question_bank(
 
 @router.get("", response_model=list[ExtractedQuestionOut])
 def list_questions(
+    response: Response,
     board: str | None = None,
     status: str | None = None,
     exam_uid: str | None = None,
     review_status: str | None = None,
     include_pending: bool = False,
+    limit: int | None = Query(default=None, ge=1, le=5000),
+    offset: int = Query(default=0, ge=0),
     container: ServiceContainer = Depends(get_container),
 ) -> list[ExtractedQuestionOut]:
     items = container.questions.list_all(board=board, status=status, exam_uid=exam_uid)
@@ -112,6 +115,11 @@ def list_questions(
         items = [q for q in items if q.review_status == review_status]
     elif not include_pending:
         items = [q for q in items if q.review_status == "APPROVED"]
+    response.headers["X-Total-Count"] = str(len(items))
+    if offset > 0:
+        items = items[offset:]
+    if limit is not None:
+        items = items[:limit]
     return [ExtractedQuestionOut.from_domain(q) for q in items]
 
 
