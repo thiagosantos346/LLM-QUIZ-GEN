@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Plug-and-play production stack:
+#   - Git keeps ZERO gigabyte model files.
+#   - `ollama-init` downloads OLLAMA_DEFAULT_MODEL once into the persistent `ollama_models` volume.
+#   - Cloud-only mode (tiny 2 GB VPS): `docker compose up -d --no-deps backend frontend`
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: llm-quiz-ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-24h}
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: llm-quiz-ollama-init
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-gemma4:e2b}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "[ollama-init] Verificando modelo $${OLLAMA_DEFAULT_MODEL}..."
+        if ollama list | grep -q "$${OLLAMA_DEFAULT_MODEL}"; then
+          echo "[ollama-init] Modelo $${OLLAMA_DEFAULT_MODEL} já está em cache no volume."
+        else
+          echo "[ollama-init] Baixando modelo $${OLLAMA_DEFAULT_MODEL} (download único)..."
+          ollama pull "$${OLLAMA_DEFAULT_MODEL}"
+        fi
+        echo "[ollama-init] Pronto!"
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: llm-quiz-backend
+    restart: unless-stopped
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      EXAM_ENGINE_DB: /app/storage/exam_engine.db
+      EXAM_ENGINE_ASSETS_DIR: /app/storage/assets
+      EXAM_ENGINE_CHROMA_DIR: /app/storage/chroma
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-gemma4:e2b}
+      LLM_QUIZ_SECRET_KEY: ${LLM_QUIZ_SECRET_KEY:-}
+      LLM_QUIZ_API_TOKEN: ${LLM_QUIZ_API_TOKEN:-}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-}
+    volumes:
+      - backend_storage:/app/storage
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: llm-quiz-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "${APP_PORT:-3000}:3000"
+
+volumes:
+  ollama_models:
+    name: llm_quiz_ollama_models
+  backend_storage:
+    name: llm_quiz_backend_storage

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import unicodedata
@@ -448,13 +449,53 @@ _DEFAULT_PROFILES = (
 )
 
 
+def _default_profiles() -> tuple[LlmProfile, ...]:
+    ollama_env = os.getenv("OLLAMA_BASE_URL", "").strip()
+    ollama_base = (ollama_env or "http://127.0.0.1:11434").rstrip("/")
+    ollama_v1 = ollama_base if ollama_base.endswith("/v1") else f"{ollama_base}/v1"
+    ollama_model = os.getenv("OLLAMA_DEFAULT_MODEL", "gemma4:e2b").strip() or "gemma4:e2b"
+    prefer_ollama = bool(ollama_env)
+    return (
+        LlmProfile(
+            id="prof-openrouter",
+            name="OpenRouter (Padrão)",
+            kind="openrouter",
+            base_url="https://openrouter.ai/api/v1",
+            api_key="",
+            model_id="openai/gpt-4o-mini",
+            role="vision_enricher",
+            is_active=not prefer_ollama,
+        ),
+        LlmProfile(
+            id="prof-groq",
+            name="Groq (Llama Vision)",
+            kind="groq",
+            base_url="https://api.groq.com/openai/v1",
+            api_key="",
+            model_id="llama-3.2-11b-vision-preview",
+            role="vision_enricher",
+            is_active=False,
+        ),
+        LlmProfile(
+            id="prof-ollama",
+            name=f"Ollama local ({ollama_model})",
+            kind="ollama",
+            base_url=ollama_v1,
+            api_key="",
+            model_id=ollama_model,
+            role="parser_helper",
+            is_active=prefer_ollama,
+        ),
+    )
+
+
 class SqliteProviderRepository(ILlmProfileRepository):
     def __init__(self, db_path: Path, seed_defaults: bool = True) -> None:
         self._db_path = db_path
         self._secrets = SecretBox(db_path.parent / ".secret.key")
         init_sqlite_db(db_path)
         if seed_defaults and not self.list_all():
-            for profile in _DEFAULT_PROFILES:
+            for profile in _default_profiles():
                 self.save(profile)
 
     def _connect(self) -> AbstractContextManager[sqlite3.Connection]:
