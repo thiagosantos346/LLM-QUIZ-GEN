@@ -71,32 +71,38 @@ if ($needsInstall -or $UpgradeDocker) {
     Write-Host "[IaC 1/5] Docker encontrado: $(& $dockerBin --version)" -ForegroundColor Green
 }
 
+function Test-DockerDaemon([string]$bin) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $bin info *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 # 3. Ensure Docker daemon is running
 Write-Host "[IaC 2/5] Verificando daemon do Docker..." -ForegroundColor Cyan
-$daemonReady = $false
-try {
-    & $dockerBin info 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) { $daemonReady = $true }
-} catch {
-    $daemonReady = $false
-}
+$daemonReady = Test-DockerDaemon $dockerBin
 
 if (-not $daemonReady) {
     $desktopExe = "C:\Program Files\Docker\Docker\Docker Desktop.exe"
     if (Test-Path $desktopExe) {
-        Write-Host "  Iniciando Docker Desktop..." -ForegroundColor Yellow
+        Write-Host "  Iniciando Docker Desktop (pode levar até 2 min no 1º boot)..." -ForegroundColor Yellow
         Start-Process -FilePath $desktopExe
     }
-    for ($i = 0; $i -lt 45; $i++) {
+    for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Seconds 2
-        & $dockerBin info 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) {
+        if (Test-DockerDaemon $dockerBin) {
             $daemonReady = $true
             break
         }
     }
     if (-not $daemonReady) {
-        Write-Error "Daemon do Docker não respondeu em 90s. Verifique se o Docker Desktop terminou de inicializar."
+        Write-Error "Daemon do Docker não respondeu em 120s. Se for a 1ª abertura do Docker Desktop, aceite os termos na janela dele e rode novamente."
         exit 1
     }
 }
