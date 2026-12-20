@@ -32,17 +32,20 @@ services:
     environment:
       OLLAMA_HOST: http://ollama:11434
       OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-gemma4:e2b}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        echo "[ollama-init] Verificando modelo $${OLLAMA_DEFAULT_MODEL}..."
-        if ollama list | grep -q "$${OLLAMA_DEFAULT_MODEL}"; then
-          echo "[ollama-init] Modelo $${OLLAMA_DEFAULT_MODEL} já está em cache no volume."
-        else
-          echo "[ollama-init] Baixando modelo $${OLLAMA_DEFAULT_MODEL} (download único)..."
-          ollama pull "$${OLLAMA_DEFAULT_MODEL}"
-        fi
-        echo "[ollama-init] Pronto!"
+        for MODEL in "$${OLLAMA_DEFAULT_MODEL}" "$${OLLAMA_EMBED_MODEL}"; do
+          echo "[ollama-init] Verificando modelo $${MODEL}..."
+          if ollama list | grep -q "$${MODEL}"; then
+            echo "[ollama-init] Modelo $${MODEL} já está em cache no volume."
+          else
+            echo "[ollama-init] Baixando modelo $${MODEL} (download único)..."
+            ollama pull "$${MODEL}"
+          fi
+        done
+        echo "[ollama-init] Todos os modelos prontos!"
 
   backend:
     build:
