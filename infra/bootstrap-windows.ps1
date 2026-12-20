@@ -41,7 +41,28 @@ function Resolve-DockerBin {
     return $null
 }
 
-# 2. Install or upgrade Docker Desktop via winget (IaC)
+# 2. Ensure WSL2 + Virtual Machine Platform (required by Docker Desktop on Windows)
+Write-Host "[IaC 0/5] Verificando pré-requisitos WSL2 / Virtual Machine Platform..." -ForegroundColor Cyan
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$wslStatus = (& wsl --status 2>&1 | Out-String)
+$wslExit = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+
+if ($wslExit -ne 0 -or $wslStatus -match "Virtual Machine Platform|not enabled|não está habilitado") {
+    Write-Host "  Habilitando VirtualMachinePlatform e Microsoft-Windows-Subsystem-Linux (requer UAC)..." -ForegroundColor Yellow
+    $enableCmd = "Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart; Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Windows-Subsystem-Linux -All -NoRestart; wsl --set-default-version 2"
+    Start-Process powershell -Verb RunAs -Wait -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", $enableCmd)
+    Write-Host ""
+    Write-Host "===================================================================" -ForegroundColor Yellow
+    Write-Host " Virtual Machine Platform / WSL2 habilitados com sucesso!" -ForegroundColor Yellow
+    Write-Host " REINICIE o Windows uma única vez para ativar a virtualização e" -ForegroundColor Yellow
+    Write-Host " depois execute novamente: .\infra\bootstrap-windows.ps1 -StopLocal" -ForegroundColor White
+    Write-Host "===================================================================" -ForegroundColor Yellow
+    exit 0
+}
+
+# 3. Install or upgrade Docker Desktop via winget (IaC)
 $dockerBin = Resolve-DockerBin
 $needsInstall = (-not $dockerBin)
 if ($needsInstall -or $UpgradeDocker) {
