@@ -13,7 +13,33 @@ Modelos LLM (`gemma4:e2b`, ~5–7 GB) **não devem** ser versionados no Git nem 
 
 ---
 
-## Deploy em 1 Comando em Qualquer VPS Linux
+## Deploy Zero-Touch via IaC (Instala Docker + Modelos + App)
+
+Nenhuma etapa manual é necessária — até a instalação e atualização do Docker são gerenciadas via código pelo manifesto [infra/versions.env](infra/versions.env):
+
+### Em qualquer VPS Linux zerada (Ubuntu/Debian)
+```bash
+git clone https://github.com/thiagosantos346/LLM-QUIZ-GEN.git
+cd LLM-QUIZ-GEN
+chmod +x infra/bootstrap-vps.sh
+sudo ./infra/bootstrap-vps.sh              # Instala Docker (repo oficial assinado) + sobe stack completa
+# sudo ./infra/bootstrap-vps.sh --gpu      # Mesmo + NVIDIA Container Toolkit
+# sudo ./infra/bootstrap-vps.sh --cloud    # VPS leve (2 GB RAM) sem Ollama local
+# sudo ./infra/bootstrap-vps.sh --upgrade-docker  # Atualiza o Docker Engine via código
+```
+
+### Em qualquer máquina Windows (PowerShell)
+```powershell
+git clone https://github.com/thiagosantos346/LLM-QUIZ-GEN.git
+cd LLM-QUIZ-GEN
+powershell -ExecutionPolicy Bypass -File .\infra\bootstrap-windows.ps1 -StopLocal
+# Para atualizar o Docker Desktop via código no futuro:
+# powershell -ExecutionPolicy Bypass -File .\infra\bootstrap-windows.ps1 -UpgradeDocker
+```
+
+---
+
+## Deploy Rápido (quando o Docker já está instalado)
 
 Pré-requisitos na VPS (Ubuntu/Debian): `git` e `docker` (com plugin `docker compose`).
 
