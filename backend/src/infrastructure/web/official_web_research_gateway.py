@@ -352,5 +352,6 @@ class OfficialWebResearchService(IOfficialWebResearchPort):
             if "html" not in ctype and "text" not in ctype:
                 return ""
             return _extract_clean_page_text(resp.text, max_chars=1600)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Failed to fetch official doc excerpt from %s: %s", url, exc)
             return ""

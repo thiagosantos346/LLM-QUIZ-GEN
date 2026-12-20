@@ -16,6 +16,8 @@ import { useServices } from "../../composition/services";
 import { MaterialIcon } from "../shared/MaterialIcon";
 import { OperationProgressBar, type ProgressTone } from "../shared/OperationProgressBar";
 import { ExamDiscoveryPanel } from "./ExamDiscoveryPanel";
+import { VaultOrphanExamsList, VaultOrphanKeysList } from "./vault/VaultOrphanLists";
+import { VaultPairCard } from "./vault/VaultPairCard";
 
 type VaultSubTab = "pairs" | "orphan_exams" | "orphan_keys" | "discover";
 
@@ -575,124 +577,21 @@ export function DocumentVaultTab({
         const pendingPairs = data.pairs.filter((p) => !isPairInspected(p));
         const inspectedPairs = data.pairs.filter((p) => isPairInspected(p));
 
-        const renderPairCard = (pair: ExamAnswerPairDto, inspected: boolean) => {
-          const cats = categoriesByPair[pair.id] ?? pair.inspected_categories ?? undefined;
-          const selectedCats = selectedCatsByPair[pair.id] ?? [];
-          const isInspecting = Boolean(inspectingPairIds[pair.id]);
-          const isExtracted = pair.exam_document?.status === "EXTRACTED";
-
-          return (
-            <article
-              key={pair.id}
-              data-inspected={inspected ? "true" : "false"}
-              className={`space-y-3 rounded-2xl p-4 shadow-sm ring-1 ${
-                inspected ? "bg-slate-50/70 ring-emerald-200/80" : "bg-white ring-slate-200"
-              }`}
-            >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="space-y-1 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="font-bold text-slate-900">
-                      Prova: {pair.exam_document?.filename ?? pair.exam_doc_id}
-                    </p>
-                    {inspected && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                        <MaterialIcon name="check_circle" className="text-xs" />
-                        Inspecionado
-                      </span>
-                    )}
-                    {isExtracted && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
-                        Extraído
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-slate-600">
-                    Gabarito:{" "}
-                    {pair.answer_key_document?.filename ?? "Sem gabarito (extração direta)"}
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Confiança: {Math.round(pair.confidence_score * 100)}% · {pair.match_reason}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {inspected ? (
-                    <button
-                      type="button"
-                      disabled={busy || isInspecting}
-                      onClick={() => void handleInspectCategories(pair.id, true)}
-                      className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200 hover:bg-amber-100 disabled:opacity-50"
-                    >
-                      <MaterialIcon name="refresh" className="text-sm" />
-                      {isInspecting ? "Refazendo…" : "Refazer Inspeção"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy || isInspecting}
-                      onClick={() => void handleInspectCategories(pair.id, false)}
-                      className="rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 ring-1 ring-indigo-200 hover:bg-indigo-100 disabled:opacity-50"
-                    >
-                      {isInspecting ? "Inspecionando…" : "Inspecionar Categorias"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={busy || isInspecting}
-                    onClick={() => void vault.deletePair(pair.id).then(reload)}
-                    className="rounded-full px-3 py-1.5 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50 disabled:opacity-50"
-                  >
-                    Desfazer Par
-                  </button>
-                </div>
-              </div>
-
-              {cats && (
-                <div className="space-y-3 rounded-2xl bg-white p-3 ring-1 ring-slate-200">
-                  <p className="text-xs font-semibold text-slate-700">
-                    Selecione as categorias da prova para extrair:
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {cats.map((c) => {
-                      const checked = selectedCats.includes(c.name);
-                      return (
-                        <label
-                          key={c.name}
-                          className={`flex cursor-pointer items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs ring-1 ${
-                            checked
-                              ? "bg-indigo-100 font-semibold text-indigo-900 ring-indigo-300"
-                              : "bg-white text-slate-600 ring-slate-200"
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleCategory(pair.id, c.name)}
-                          />
-                          <span>
-                            {c.name} (Q{c.start_question}–Q{c.end_question})
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busy || selectedCats.length === 0}
-                      onClick={() => void handleExtractPair(pair.id)}
-                      className="rounded-full bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      {isExtracted ? "Reextrair Selecionadas" : "Extrair Selecionadas"} (
-                      {selectedCats.length})
-                    </button>
-                  </div>
-                </div>
-              )}
-            </article>
-          );
-        };
+        const renderPairCard = (pair: ExamAnswerPairDto, inspected: boolean) => (
+          <VaultPairCard
+            key={pair.id}
+            pair={pair}
+            inspected={inspected}
+            categories={categoriesByPair[pair.id] ?? pair.inspected_categories ?? undefined}
+            selectedCategories={selectedCatsByPair[pair.id] ?? []}
+            busy={busy}
+            isInspecting={Boolean(inspectingPairIds[pair.id])}
+            onInspect={(pid, force) => void handleInspectCategories(pid, force)}
+            onDeletePair={(pid) => void vault.deletePair(pid).then(reload)}
+            onToggleCategory={toggleCategory}
+            onExtractPair={(pid) => void handleExtractPair(pid)}
+          />
+        );
 
         return (
           <div className="space-y-4">
@@ -846,114 +745,27 @@ export function DocumentVaultTab({
       })()}
 
       {subTab === "orphan_exams" && (
-        <div className="space-y-2.5">
-          {data.orphan_exams.length === 0 ? (
-            <p className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500 ring-1 ring-slate-200">
-              Nenhuma prova órfã no Cofre.
-            </p>
-          ) : (
-            data.orphan_exams.map((doc) => (
-              <div
-                key={doc.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-3.5 text-xs ring-1 ring-slate-200"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="truncate font-bold text-slate-900">{doc.filename}</p>
-                  <p className="text-[11px] text-slate-500">
-                    {doc.page_count} pág(s) · Status: {doc.status}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    aria-label={`Selecionar gabarito para ${doc.filename}`}
-                    value={manualKeyByExam[doc.id] ?? ""}
-                    onChange={(e) =>
-                      setManualKeyByExam((prev) => ({ ...prev, [doc.id]: e.target.value }))
-                    }
-                    className="rounded-xl bg-slate-50 px-2.5 py-1.5 text-xs ring-1 ring-slate-200"
-                  >
-                    <option value="">Sem gabarito</option>
-                    {data.orphan_answer_keys.map((k) => (
-                      <option key={k.id} value={k.id}>
-                        {k.filename}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void handleManualPair(doc.id, manualKeyByExam[doc.id] || null)
-                    }
-                    className="rounded-full bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                  >
-                    Parear Manualmente
-                  </button>
-                  <label className="cursor-pointer rounded-full px-2.5 py-1.5 text-xs font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">
-                    Substituir
-                    <input
-                      type="file"
-                      accept="application/pdf,.pdf"
-                      className="hidden"
-                      onChange={(e) => void handleReplace(doc, e.target.files)}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleDeleteDoc(doc)}
-                    className="rounded-full px-2.5 py-1.5 text-xs font-medium text-red-700 ring-1 ring-red-200 hover:bg-red-50"
-                  >
-                    Excluir
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+        <VaultOrphanExamsList
+          exams={data.orphan_exams}
+          answerKeys={data.orphan_answer_keys}
+          manualKeyByExam={manualKeyByExam}
+          busy={busy}
+          onSelectManualKey={(examId, keyId) =>
+            setManualKeyByExam((prev) => ({ ...prev, [examId]: keyId }))
+          }
+          onManualPair={(examId, keyId) => void handleManualPair(examId, keyId)}
+          onReplace={(doc, files) => void handleReplace(doc, files)}
+          onDelete={(doc) => void handleDeleteDoc(doc)}
+        />
       )}
 
       {subTab === "orphan_keys" && (
-        <div className="space-y-2.5">
-          {data.orphan_answer_keys.length === 0 ? (
-            <p className="rounded-2xl bg-white p-6 text-center text-xs text-slate-500 ring-1 ring-slate-200">
-              Nenhum gabarito órfão no Cofre.
-            </p>
-          ) : (
-            data.orphan_answer_keys.map((doc) => (
-              <div
-                key={doc.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-white p-3.5 text-xs ring-1 ring-slate-200"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="truncate font-bold text-slate-900">{doc.filename}</p>
-                  <p className="text-[11px] text-slate-500">
-                    {doc.page_count} pág(s) · Status: {doc.status}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <label className="cursor-pointer rounded-full px-2.5 py-1.5 text-xs font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50">
-                    Substituir
-                    <input
-                      type="file"
-                      accept="application/pdf,.pdf"
-                      className="hidden"
-                      onChange={(e) => void handleReplace(doc, e.target.files)}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleDeleteDoc(doc)}
-                    className="rounded-full px-2.5 py-1.5 text-xs font-medium text-red-700 ring-1 ring-red-200 hover:bg-red-50"
-                  >
-                    Excluir
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+        <VaultOrphanKeysList
+          answerKeys={data.orphan_answer_keys}
+          busy={busy}
+          onReplace={(doc, files) => void handleReplace(doc, files)}
+          onDelete={(doc) => void handleDeleteDoc(doc)}
+        />
       )}
       <div className={subTab === "discover" ? "" : "hidden"}>
         <ExamDiscoveryPanel

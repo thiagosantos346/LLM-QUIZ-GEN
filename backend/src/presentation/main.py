@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import hmac
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.presentation.api.v1.routes_board_dna import router as board_dna_router
@@ -47,8 +50,41 @@ def create_app(container: ServiceContainer | None = None) -> FastAPI:
         ],
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "Accept", "X-Requested-With"],
+        allow_headers=[
+            "Content-Type",
+            "Authorization",
+            "Accept",
+            "X-Requested-With",
+            "X-API-Key",
+        ],
     )
+
+    @app.middleware("http")
+    async def optional_api_token_guard(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        expected = os.getenv("LLM_QUIZ_API_TOKEN", "").strip()
+        path = request.url.path
+        if (
+            expected
+            and request.method != "OPTIONS"
+            and path.startswith("/api/v1/")
+            and path != "/api/v1/health"
+        ):
+            auth_header = request.headers.get("Authorization", "")
+            bearer = (
+                auth_header[7:].strip()
+                if auth_header.lower().startswith("bearer ")
+                else ""
+            )
+            provided = bearer or request.headers.get("X-API-Key", "").strip()
+            if not provided or not hmac.compare_digest(provided, expected):
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Token de API inválido ou ausente."},
+                )
+        return await call_next(request)
 
     @app.middleware("http")
     async def add_security_headers(
