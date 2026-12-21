@@ -28,12 +28,13 @@ sudo ./infra/bootstrap-vps.sh              # Instala Docker (repo oficial assina
 # sudo ./infra/bootstrap-vps.sh --upgrade-docker  # Atualiza o Docker Engine via código
 ```
 
-### Em qualquer máquina Windows (PowerShell)
+### Em qualquer máquina Windows (100% Headless — SEM Docker Desktop / SEM GUI)
+O script abaixo instala/ativa **WSL2 + Ubuntu-24.04** sem interface gráfica, habilita `systemd` e delega a instalação do **Docker Engine puro (`docker-ce`)** para o **mesmo `infra/bootstrap-vps.sh`** da VPS (paridade total dev ↔ produção):
 ```powershell
 git clone https://github.com/thiagosantos346/LLM-QUIZ-GEN.git
 cd LLM-QUIZ-GEN
 powershell -ExecutionPolicy Bypass -File .\infra\bootstrap-windows.ps1 -StopLocal
-# Para atualizar o Docker Desktop via código no futuro:
+# Para atualizar o Docker Engine via código no futuro:
 # powershell -ExecutionPolicy Bypass -File .\infra\bootstrap-windows.ps1 -UpgradeDocker
 ```
 
