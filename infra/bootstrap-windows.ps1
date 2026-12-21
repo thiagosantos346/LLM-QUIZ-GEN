@@ -104,6 +104,8 @@ if ($UpgradeDocker) { $vpsFlags += "--upgrade-docker" }
 $flagStr = ($vpsFlags -join " ").Trim()
 
 Write-Host "[IaC 4/4] Executando infra/bootstrap-vps.sh (Docker Engine puro, sem GUI) dentro do WSL2..." -ForegroundColor Cyan
+# Keep WSL2 headless instance alive in background so Windows does not auto-suspend Docker Engine
+Start-Process -FilePath "wsl.exe" -WindowStyle Hidden -ArgumentList @("-d", $distro, "-u", "root", "--", "sh", "-c", "while true; do sleep 3600; done")
 $bashCmd = "cd '$wslRepoPath' && sed -i 's/\r$//' infra/bootstrap-vps.sh deploy.sh infra/versions.env && chmod +x infra/bootstrap-vps.sh deploy.sh && ./infra/bootstrap-vps.sh $flagStr"
 & wsl -d $distro -u root -- bash -c $bashCmd
 if ($LASTEXITCODE -ne 0) {
