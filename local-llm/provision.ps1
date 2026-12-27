@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 <#
 .SYNOPSIS
   Provisionamento plug-and-play do servidor Ollama local (Windows) com Gemma 4 E2B (PT-BR) + nomic-embed-text.

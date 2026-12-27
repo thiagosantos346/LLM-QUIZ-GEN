@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Pure layout, watermark, word-grouping, drawing-clustering, and 2-column sorting helpers."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Layout-aware PDF parser: header/footer clipping, watermarks, 2-column & image filtering."""
 
 from __future__ import annotations
