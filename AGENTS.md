@@ -1,6 +1,6 @@
 # AGENTS.md — Delta do Projeto (`LLM-QUIZ-GEN`)
 
-> **Hub Central:** `C:\Users\thiag\agent-hub` (regras globais, regras por stack `python-fastapi.md`, `nextjs-clean-arch.md`, `docker.md` e workflows `/plan`, `/review`, `/release`).
+> **Hub Central:** `C:\workspace\agent-hub` (regras globais, regras por stack `python-fastapi.md`, `nextjs-clean-arch.md`, `docker.md` e workflows `/plan`, `/review`, `/release`).
 
 ## Stack e Arquitetura
 - **Monorepo:** Frontend em Next.js App Router + TypeScript estrito (`frontend/`) e Backend em Python 3.12 + FastAPI + RAG (`backend/`).
